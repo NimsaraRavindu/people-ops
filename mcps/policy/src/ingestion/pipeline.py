@@ -249,6 +249,16 @@ async def run_full_sync() -> Dict[str, Any]:
         else:
             logger.info("TRAINING_DRIVE_FOLDER_ID not set. Skipping training sync.")
 
+        # Sync the Legal documents and policies folder
+        if settings.legal_folder_id:
+            res_legal = await sync_drive_folder(
+                settings.legal_folder_id,
+                label="LEGAL"
+            )
+            results["folders"].append(res_legal)
+        else:
+            logger.info("LEGAL_DRIVE_FOLDER_ID not set. Skipping Legal sync.")
+
         has_errors = any(
             f.get("status") in ("error", "partial_failure") or f.get("documents_failed", 0) > 0
             for f in results["folders"]

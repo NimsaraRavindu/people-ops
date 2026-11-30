@@ -44,7 +44,7 @@ from .db.client import (
 )
 from .ingestion.embedder import embedder
 from .ingestion.pipeline import run_full_sync
-from .mcp.buckets import get_policy_bucket, get_tool
+from .mcp.buckets import get_all_buckets, get_tool
 from .mcp.models import BucketKit, SearchResultItem, ToolResponse
 
 # Structured logging setup
@@ -266,7 +266,7 @@ async def ready() -> ReadyResponse:
 @app.get("/register", response_model=List[BucketKit], tags=["MCP"])
 async def register() -> List[BucketKit]:
     """Handles capability discovery requests from Agent Core."""
-    return [get_policy_bucket()]
+    return get_all_buckets()
 
 
 @app.post("/tools/{tool_name}", response_model=ToolResponse, tags=["MCP"])
@@ -348,6 +348,8 @@ async def execute_tool(tool_name: str, request: Request) -> JSONResponse:
         folder_id = settings.policy_folder_id
     elif tool_name == "query_training":
         folder_id = settings.training_folder_id
+    elif tool_name == "query_legal_policy":
+        folder_id = settings.legal_folder_id
 
     if not folder_id:
         logger.error("Target folder ID not configured for tool '%s'", tool_name)
