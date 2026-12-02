@@ -970,3 +970,81 @@ func TestLeaveCommentValidation(t *testing.T) {
 		})
 	}
 }
+
+func TestToolsTokenForwardingSeparation(t *testing.T) {
+	asgardeoJWT := validTestJWT()
+	choreoAssertion := validTestJWT() + "-choreo"
+
+	tests := []struct {
+		name             string
+		authHeader       string
+		forwardedAuth    string
+		jwtAssertion     string
+		wantOutAuth      string
+		wantOutAssertion string
+	}{
+		{
+			name:             "preserves Asgardeo Authorization and Choreo X-JWT-Assertion separately",
+			authHeader:       "Bearer " + asgardeoJWT,
+			jwtAssertion:     choreoAssertion,
+			wantOutAuth:      "Bearer " + asgardeoJWT,
+			wantOutAssertion: choreoAssertion,
+		},
+		{
+			name:             "uses X-Forwarded-Authorization for outgoing Authorization when Authorization is stripped",
+			forwardedAuth:    "Bearer " + asgardeoJWT,
+			jwtAssertion:     choreoAssertion,
+			wantOutAuth:      "Bearer " + asgardeoJWT,
+			wantOutAssertion: choreoAssertion,
+		},
+		{
+			name:             "falls back to X-JWT-Assertion for both when no Bearer token is present",
+			jwtAssertion:     choreoAssertion,
+			wantOutAuth:      "Bearer " + choreoAssertion,
+			wantOutAssertion: choreoAssertion,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var gotAuth, gotAssertion string
+			h := NewHandler(Config{
+				MenuBackendURL: "https://menu.example.com",
+				HTTPClient: &http.Client{
+					Transport: roundTripFunc(func(req *http.Request) *http.Response {
+						gotAuth = req.Header.Get("Authorization")
+						gotAssertion = req.Header.Get("x-jwt-assertion")
+						return &http.Response{
+							StatusCode: http.StatusOK,
+							Body:       io.NopCloser(strings.NewReader(`{"menu":"ok"}`)),
+							Header:     make(http.Header),
+						}
+					}),
+				},
+			})
+
+			req := httptest.NewRequest(http.MethodPost, "/tools/get_menu", bytes.NewBufferString(`{}`))
+			if tt.authHeader != "" {
+				req.Header.Set("Authorization", tt.authHeader)
+			}
+			if tt.forwardedAuth != "" {
+				req.Header.Set("X-Forwarded-Authorization", tt.forwardedAuth)
+			}
+			if tt.jwtAssertion != "" {
+				req.Header.Set("X-JWT-Assertion", tt.jwtAssertion)
+			}
+			w := httptest.NewRecorder()
+			h.Tools(w, req)
+
+			if w.Result().StatusCode != http.StatusOK {
+				t.Fatalf("expected status 200, got %d. Body: %s", w.Result().StatusCode, w.Body.String())
+			}
+			if gotAuth != tt.wantOutAuth {
+				t.Errorf("outgoing Authorization = %q, want %q", gotAuth, tt.wantOutAuth)
+			}
+			if gotAssertion != tt.wantOutAssertion {
+				t.Errorf("outgoing x-jwt-assertion = %q, want %q", gotAssertion, tt.wantOutAssertion)
+			}
+		})
+	}
+}

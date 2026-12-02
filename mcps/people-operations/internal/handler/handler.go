@@ -73,6 +73,79 @@ func init() {
 	}
 }
 
+const (
+	headerAuthorization          = "Authorization"
+	headerForwardedAuthorization = "X-Forwarded-Authorization"
+	headerJWTAssertion           = "X-JWT-Assertion"
+	bearerPrefix                 = "Bearer "
+)
+
+// authTokens keeps the two incoming credentials separate because they serve different purposes downstream.
+type authTokens struct {
+	// bearerToken is the end-user OAuth2 access token (Asgardeo). The downstream API gateway
+	// (apis-stg.wso2.com) authenticates and checks subscriptions against this token.
+	bearerToken string
+	// assertionToken is the gateway-generated X-JWT-Assertion. Downstream backends read user identity from it.
+	assertionToken string
+}
+
+// extractBearerToken returns the token from a "Bearer <token>" header value, or "" for any other scheme.
+func extractBearerToken(headerVal string) string {
+	trimmed := strings.TrimSpace(headerVal)
+	if len(trimmed) > len(bearerPrefix) && strings.EqualFold(trimmed[:len(bearerPrefix)], bearerPrefix) {
+		return strings.TrimSpace(trimmed[len(bearerPrefix):])
+	}
+	return ""
+}
+
+// extractAuthTokens reads the end-user bearer token and the gateway assertion from the incoming request.
+// The bearer token is read from Authorization, falling back to X-Forwarded-Authorization for gateways
+// that move the original credential when forwarding it upstream.
+func extractAuthTokens(r *http.Request) authTokens {
+	authHeader := r.Header.Get(headerAuthorization)
+	forwardedHeader := r.Header.Get(headerForwardedAuthorization)
+	assertion := strings.TrimSpace(r.Header.Get(headerJWTAssertion))
+
+	// Logs header presence only (never values) so the deployed gateway's forwarding behaviour is visible.
+	slog.Info("Auth headers received",
+		"authorization", authHeader != "",
+		"x_forwarded_authorization", forwardedHeader != "",
+		"x_jwt_assertion", assertion != "",
+	)
+
+	bearer := extractBearerToken(authHeader)
+	if bearer == "" {
+		bearer = extractBearerToken(forwardedHeader)
+	}
+	return authTokens{
+		bearerToken:    bearer,
+		assertionToken: assertion,
+	}
+}
+
+// applyAuthHeaders sets outgoing credentials: the end-user bearer token in Authorization (for the downstream
+// API gateway) and the assertion in x-jwt-assertion (for backend identity). Each falls back to the other
+// only when it is absent.
+func applyAuthHeaders(req *http.Request, tokens authTokens) {
+	bearer := tokens.bearerToken
+	if bearer == "" && tokens.assertionToken != "" {
+		slog.Warn("No end-user bearer token received; forwarding X-JWT-Assertion as Authorization. " +
+			"The downstream API gateway will likely reject it. Ensure the MCP endpoint forwards the " +
+			"caller's token to the backend.")
+		bearer = tokens.assertionToken
+	}
+	if bearer != "" {
+		req.Header.Set(headerAuthorization, bearerPrefix+bearer)
+	}
+	assertion := tokens.assertionToken
+	if assertion == "" {
+		assertion = tokens.bearerToken
+	}
+	if assertion != "" {
+		req.Header.Set(headerJWTAssertion, assertion)
+	}
+}
+
 // Config contains runtime URLs and HTTP configuration for the MCP server.
 type Config struct {
 	LeaveBackendURL        string
@@ -171,15 +244,10 @@ func (h *Handler) Tools(w http.ResponseWriter, r *http.Request) {
 		args = make(map[string]interface{})
 	}
 
-	// Extract and resolve user authentication token
-	jwtToken := r.Header.Get("X-JWT-Assertion")
-	if jwtToken == "" {
-		authHeader := r.Header.Get("Authorization")
-		if strings.HasPrefix(authHeader, "Bearer ") {
-			jwtToken = strings.TrimPrefix(authHeader, "Bearer ")
-		}
-	}
-	if jwtToken == "" {
+	// Extract and resolve user authentication tokens separately:
+	// Bearer token (Asgardeo) for downstream API gateway auth, and X-JWT-Assertion for backend identity.
+	tokens := extractAuthTokens(r)
+	if tokens.bearerToken == "" && tokens.assertionToken == "" {
 		slog.Warn("Rejected request: missing authentication token", "tool", toolName)
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusUnauthorized)
@@ -188,8 +256,13 @@ func (h *Handler) Tools(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-	resolvedToken := auth.ResolveToken(jwtToken)
-	if resolvedToken == "" {
+	if tokens.bearerToken != "" {
+		tokens.bearerToken = auth.ResolveToken(tokens.bearerToken)
+	}
+	if tokens.assertionToken != "" {
+		tokens.assertionToken = auth.ResolveToken(tokens.assertionToken)
+	}
+	if tokens.bearerToken == "" && tokens.assertionToken == "" {
 		slog.Warn("Rejected request: invalid authentication token", "tool", toolName)
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusUnauthorized)
@@ -199,7 +272,7 @@ func (h *Handler) Tools(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	h.dispatchTool(w, r, toolName, args, resolvedToken)
+	h.dispatchTool(w, r, toolName, args, tokens)
 }
 
 func (h *Handler) dispatchTool(
@@ -207,7 +280,7 @@ func (h *Handler) dispatchTool(
 	r *http.Request,
 	toolName string,
 	args map[string]interface{},
-	jwtToken string,
+	tokens authTokens,
 ) {
 	// Guard: verify token and extract user identity for employee-scoped and write tools
 	userScopedTools := map[string]bool{
@@ -232,7 +305,12 @@ func (h *Handler) dispatchTool(
 	}
 	var userEmail string
 	if userScopedTools[toolName] {
-		userEmail = auth.ExtractEmailFromJWT(r.Context(), jwtToken)
+		if tokens.assertionToken != "" {
+			userEmail = auth.ExtractEmailFromJWT(r.Context(), tokens.assertionToken)
+		}
+		if userEmail == "" && tokens.bearerToken != "" {
+			userEmail = auth.ExtractEmailFromJWT(r.Context(), tokens.bearerToken)
+		}
 		if userEmail == "" {
 			slog.Warn("Rejected request: unable to extract employee email from token", "tool", toolName)
 			w.Header().Set("Content-Type", "application/json")
@@ -441,7 +519,7 @@ func (h *Handler) dispatchTool(
 		targetURL = fmt.Sprintf("%s/commutes/%s/subscribe", h.cfg.SubscriptionBackendURL, url.PathEscape(userEmail))
 		var status int
 		var errMsg string
-		reqBody, status, errMsg = h.buildCommutePayload(r.Context(), args, jwtToken)
+		reqBody, status, errMsg = h.buildCommutePayload(r.Context(), args, tokens)
 		if errMsg != "" {
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(status)
@@ -457,7 +535,7 @@ func (h *Handler) dispatchTool(
 		targetURL = fmt.Sprintf("%s/commutes/%s/unsubscribe", h.cfg.SubscriptionBackendURL, url.PathEscape(userEmail))
 	}
 
-	h.proxyBackendRequest(w, r, toolName, method, targetURL, reqBody, jwtToken, args)
+	h.proxyBackendRequest(w, r, toolName, method, targetURL, reqBody, tokens, args)
 }
 
 func extractInt(args map[string]interface{}, keys ...string) (int, bool) {
@@ -599,7 +677,7 @@ func (h *Handler) handleLetterRequestForm(w http.ResponseWriter) {
 func (h *Handler) buildCommutePayload(
 	ctx context.Context,
 	args map[string]interface{},
-	jwtToken string,
+	tokens authTokens,
 ) ([]byte, int, string) {
 	contactNumber := extractString(args, "contactNumber", "contact_number", "phone", "mobile")
 	if contactNumber == "" {
@@ -622,8 +700,7 @@ func (h *Handler) buildCommutePayload(
 			return nil, http.StatusBadGateway,
 				"Failed to create request for subscription distance ranges"
 		}
-		metaReq.Header.Set("Authorization", "Bearer "+jwtToken)
-		metaReq.Header.Set("x-jwt-assertion", jwtToken)
+		applyAuthHeaders(metaReq, tokens)
 
 		metaResp, err := h.cfg.HTTPClient.Do(metaReq)
 		if err != nil {
@@ -683,7 +760,7 @@ func (h *Handler) proxyBackendRequest(
 	method string,
 	targetURL string,
 	reqBody []byte,
-	jwtToken string,
+	tokens authTokens,
 	args map[string]interface{},
 ) {
 	var req *http.Request
@@ -704,9 +781,8 @@ func (h *Handler) proxyBackendRequest(
 		return
 	}
 
-	// Forward the identity token to the downstream backend
-	req.Header.Set("Authorization", "Bearer "+jwtToken)
-	req.Header.Set("x-jwt-assertion", jwtToken)
+	// Forward the separated Bearer and identity assertion tokens to the downstream backend
+	applyAuthHeaders(req, tokens)
 	req.Header.Set("Content-Type", "application/json")
 
 	slog.Info("Proxying tool to backend", "tool", toolName, "method", method, "host", req.URL.Host)
