@@ -62,7 +62,7 @@ def get_legal_bucket() -> BucketKit:
             "entities and governing law, contract review and signing, anti-corruption, export "
             "control and sanctions, and whistleblowing."
         ),
-        version="2026-11-27.2",
+        version="2026-12-03.1",
         trigger_phrases=[
             "nda",
             "ndas",
@@ -90,13 +90,23 @@ def get_legal_bucket() -> BucketKit:
             # Anti-corruption topics that do not say "bribe". Without these, "Can I
             # give a gift or pay for hospitality for a customer?" scored closer to
             # the People Ops policies (an expense question) and was sent there.
-            "gift",
-            "gifts",
+            # Gifts and sponsorship are phrases, not single words: the orchestrator's
+            # pre-filter routes on any whole-word match, so a bare "gift" or
+            # "sponsorship" would also pull HR questions ("Can I expense a farewell
+            # gift?", "Does WSO2 offer visa sponsorship?") to Legal.
+            "business gift",
+            "business gifts",
+            "gift to a customer",
+            "gift to a client",
+            "gift to a government official",
+            "gifts and hospitality",
             "hospitality",
             "kickback",
             "political donation",
             "political contribution",
-            "sponsorship",
+            "event sponsorship",
+            "sponsor an event",
+            "political sponsorship",
             # Export control topics beyond "export control" itself.
             "restricted party",
             "deemed export",
@@ -131,7 +141,7 @@ def get_legal_bucket() -> BucketKit:
                         ),
                         "top_k": ToolProperty(
                             type="integer",
-                            description="Maximum number of excerpts to return (default 5, max 10)",
+                            description="Maximum number of excerpts to return (default 7, max 10)",
                         ),
                     },
                     required=["query"],

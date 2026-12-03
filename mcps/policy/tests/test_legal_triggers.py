@@ -1,0 +1,82 @@
+# Copyright (c) 2026 WSO2 LLC. (https://www.wso2.com).
+#
+# WSO2 LLC. licenses this file to you under the Apache License,
+# Version 2.0 (the "License"); you may not use this file except
+# in compliance with the License.
+# You may obtain a copy of the License at
+#
+# http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+
+
+"""Routing of the Legal bucket's trigger phrases.
+
+The agent orchestrator's pre-filter sends a question straight to a bucket when exactly one
+bucket has a trigger phrase in it as a whole word (longer phrases win over phrases they
+contain). These tests apply that same rule to this server's two buckets, so a trigger
+phrase that pulls People Ops questions to Legal, or drops a Legal one, shows up here.
+"""
+
+import re
+from typing import Optional
+
+import pytest
+
+from src.mcp.buckets import get_policy_bucket
+from src.mcp.legal import get_legal_bucket
+
+
+def _clean(text: str) -> str:
+    return " ".join(re.sub(r"[^\w\s]", " ", text.lower()).split())
+
+
+def _routed_bucket(message: str) -> Optional[str]:
+    """The orchestrator's pre-filter (router.py, run_pre_filter): the one bucket whose
+    longest whole-word trigger is in the message, or None when none or several match."""
+    text = _clean(message)
+    matched = []
+    for kit in (get_policy_bucket(), get_legal_bucket()):
+        for trigger in sorted(kit.trigger_phrases, key=len, reverse=True):
+            t = _clean(trigger)
+            if re.search(r"(?:\b|\A)" + re.escape(t) + r"(?:\b|\Z)", text):
+                matched.append((kit.bucket, t))
+                break
+    kept = {b for b, t in matched if not any(t != other and t in other for _, other in matched)}
+    return kept.pop() if len(kept) == 1 else None
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "Can I give a gift or pay for hospitality for a customer?",
+        "Can I give a gift to a government official?",
+        "Is a business gift to a supplier allowed?",
+        "Can WSO2 sponsor an event run by a customer?",
+        "How do I generate an NDA?",
+    ],
+)
+def test_legal_questions_still_reach_legal(question):
+    assert _routed_bucket(question) == "LEGAL_POLICIES"
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "Does WSO2 offer visa sponsorship?",
+        "Can I expense a farewell gift?",
+        "Can I claim a gift voucher for my team?",
+    ],
+)
+def test_hr_questions_with_gift_or_sponsorship_are_not_sent_to_legal(question):
+    assert _routed_bucket(question) != "LEGAL_POLICIES"
+
+
+def test_no_single_word_gift_or_sponsorship_trigger():
+    triggers = {_clean(t) for t in get_legal_bucket().trigger_phrases}
+    assert not triggers & {"gift", "gifts", "sponsorship"}
