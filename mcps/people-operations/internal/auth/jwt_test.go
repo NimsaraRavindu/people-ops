@@ -644,3 +644,209 @@ func TestExtractEmailForgedTokenWithConfiguredJWKSRejected(t *testing.T) {
 		t.Fatalf("expected legitimate token to return legit-user@wso2.com, got %s", em)
 	}
 }
+
+func TestExtractEmailEnforcesIssuerAndAudienceWithJWKS(t *testing.T) {
+	ResetJWKSCache()
+
+	realKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatalf("failed to generate RSA key: %v", err)
+	}
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Write([]byte(makeJWKSResponse([]testKeyEntry{
+			{Kid: "iss-aud-kid", Key: &realKey.PublicKey},
+		})))
+	}))
+	defer server.Close()
+
+	t.Setenv("ENVIRONMENT", "production")
+	t.Setenv("CHOREO_JWKS_URL", server.URL)
+	t.Setenv(
+		"CHOREO_ISSUER",
+		"https://gateway.api.choreo.dev, https://api.asgardeo.io/t/wso2/oauth2/token",
+	)
+	t.Setenv("CHOREO_AUDIENCE", "onewso2-client, google-chat-client")
+
+	sign := func(claims jwt.MapClaims) string {
+		tok := jwt.NewWithClaims(jwt.SigningMethodRS256, claims)
+		tok.Header["kid"] = "iss-aud-kid"
+		s, err := tok.SignedString(realKey)
+		if err != nil {
+			t.Fatalf("failed to sign token: %v", err)
+		}
+		return s
+	}
+
+	exp := time.Now().Add(1 * time.Hour).Unix()
+
+	// 1. Valid string aud + first allowed iss -> accepted
+	tokStrAud := sign(jwt.MapClaims{
+		"email": "alice@wso2.com",
+		"exp":   exp,
+		"iss":   "https://gateway.api.choreo.dev",
+		"aud":   "onewso2-client",
+	})
+	if em := ExtractEmailFromJWT(context.Background(), tokStrAud); em != "alice@wso2.com" {
+		t.Fatalf("expected alice@wso2.com for valid iss and string aud, got %q", em)
+	}
+
+	// 2. Valid array aud + second allowed iss -> accepted
+	tokArrAud := sign(jwt.MapClaims{
+		"email": "bob@wso2.com",
+		"exp":   exp,
+		"iss":   "https://api.asgardeo.io/t/wso2/oauth2/token",
+		"aud":   []string{"other-app", "google-chat-client"},
+	})
+	if em := ExtractEmailFromJWT(context.Background(), tokArrAud); em != "bob@wso2.com" {
+		t.Fatalf("expected bob@wso2.com for valid iss and array aud, got %q", em)
+	}
+
+	// 3. Missing iss -> rejected
+	tokMissingIss := sign(jwt.MapClaims{
+		"email": "alice@wso2.com",
+		"exp":   exp,
+		"aud":   "onewso2-client",
+	})
+	if em := ExtractEmailFromJWT(context.Background(), tokMissingIss); em != "" {
+		t.Fatalf("expected missing iss to be rejected, got %q", em)
+	}
+
+	// 4. Wrong iss -> rejected
+	tokWrongIss := sign(jwt.MapClaims{
+		"email": "alice@wso2.com",
+		"exp":   exp,
+		"iss":   "https://evil.example.com",
+		"aud":   "onewso2-client",
+	})
+	if em := ExtractEmailFromJWT(context.Background(), tokWrongIss); em != "" {
+		t.Fatalf("expected wrong iss to be rejected, got %q", em)
+	}
+
+	// 5. Missing aud -> rejected
+	tokMissingAud := sign(jwt.MapClaims{
+		"email": "alice@wso2.com",
+		"exp":   exp,
+		"iss":   "https://gateway.api.choreo.dev",
+	})
+	if em := ExtractEmailFromJWT(context.Background(), tokMissingAud); em != "" {
+		t.Fatalf("expected missing aud to be rejected, got %q", em)
+	}
+
+	// 6. Wrong aud -> rejected
+	tokWrongAud := sign(jwt.MapClaims{
+		"email": "alice@wso2.com",
+		"exp":   exp,
+		"iss":   "https://gateway.api.choreo.dev",
+		"aud":   "unauthorized-client",
+	})
+	if em := ExtractEmailFromJWT(context.Background(), tokWrongAud); em != "" {
+		t.Fatalf("expected wrong aud to be rejected, got %q", em)
+	}
+}
+
+func TestExtractEmailEnforcesSingleIssuerAndAudienceInDevMode(t *testing.T) {
+	t.Setenv("ENVIRONMENT", "development")
+	t.Setenv("TOKEN_VALIDATOR_ENABLED", "false")
+	t.Setenv("CHOREO_ISSUER", "https://gateway.api.choreo.dev")
+	t.Setenv("CHOREO_AUDIENCE", "people-ops-client")
+
+	badTok := createMockToken(map[string]interface{}{
+		"email": "dev@wso2.com",
+		"iss":   "https://wrong-issuer.example.com",
+		"aud":   "people-ops-client",
+	})
+	if em := ExtractEmailFromJWT(context.Background(), badTok); em != "" {
+		t.Fatalf("expected wrong issuer in dev mode to be rejected, got %q", em)
+	}
+
+	goodTok := createMockToken(map[string]interface{}{
+		"email": "dev@wso2.com",
+		"iss":   "https://gateway.api.choreo.dev",
+		"aud":   "people-ops-client",
+	})
+	if em := ExtractEmailFromJWT(context.Background(), goodTok); em != "dev@wso2.com" {
+		t.Fatalf("expected dev@wso2.com for matching iss/aud in dev mode, got %q", em)
+	}
+}
+
+func TestExtractEmailAcceptsJSONArrayAudienceAndClockSkew(t *testing.T) {
+	t.Setenv("ENVIRONMENT", "development")
+	t.Setenv("TOKEN_VALIDATOR_ENABLED", "false")
+	t.Setenv("CHOREO_ISSUER", "wso2.org/products/am")
+	t.Setenv("CHOREO_AUDIENCE", `["Xap_lFT66m38K3q4gznq87WzHSwa","YW2Q2KbBWLYB5_AkKxSN3U8WSHUa"]`)
+	t.Setenv("JWT_CLOCK_SKEW_SECONDS", "60.0")
+
+	// Token expired 30s ago with matching JSON-array audience accepted within 60s skew
+	skewTok := createMockToken(map[string]interface{}{
+		"email": "nimsara@wso2.com",
+		"iss":   "wso2.org/products/am",
+		"aud":   "YW2Q2KbBWLYB5_AkKxSN3U8WSHUa",
+		"exp":   time.Now().Add(-30 * time.Second).Unix(),
+	})
+	if em := ExtractEmailFromJWT(context.Background(), skewTok); em != "nimsara@wso2.com" {
+		t.Fatalf("expected nimsara@wso2.com within 60s clock skew, got %q", em)
+	}
+
+	// Token expired 120s ago rejected
+	expiredTok := createMockToken(map[string]interface{}{
+		"email": "nimsara@wso2.com",
+		"iss":   "wso2.org/products/am",
+		"aud":   "YW2Q2KbBWLYB5_AkKxSN3U8WSHUa",
+		"exp":   time.Now().Add(-120 * time.Second).Unix(),
+	})
+	if em := ExtractEmailFromJWT(context.Background(), expiredTok); em != "" {
+		t.Fatalf("expected token beyond 60s clock skew to be rejected, got %q", em)
+	}
+}
+
+func TestExtractEmailFailsClosedOnMalformedAllowlists(t *testing.T) {
+	t.Setenv("ENVIRONMENT", "development")
+	t.Setenv("TOKEN_VALIDATOR_ENABLED", "false")
+
+	tok := createMockToken(map[string]interface{}{
+		"email": "alice@wso2.com",
+		"iss":   "wso2.org/products/am",
+		"aud":   "other-client",
+	})
+
+	malformed := []string{`[" "]`, `,,,`, `[123]`, `[]`, `[invalid-json`}
+	for _, val := range malformed {
+		t.Run("audience_"+val, func(t *testing.T) {
+			t.Setenv("CHOREO_AUDIENCE", val)
+			t.Setenv("CHOREO_ISSUER", "")
+			if em := ExtractEmailFromJWT(context.Background(), tok); em != "" {
+				t.Fatalf("expected malformed CHOREO_AUDIENCE %q to fail closed, got %q", val, em)
+			}
+		})
+		t.Run("issuer_"+val, func(t *testing.T) {
+			t.Setenv("CHOREO_ISSUER", val)
+			t.Setenv("CHOREO_AUDIENCE", "")
+			if em := ExtractEmailFromJWT(context.Background(), tok); em != "" {
+				t.Fatalf("expected malformed CHOREO_ISSUER %q to fail closed, got %q", val, em)
+			}
+		})
+	}
+}
+
+func TestExtractEmailRejectsNonFiniteClockSkew(t *testing.T) {
+	t.Setenv("ENVIRONMENT", "development")
+	t.Setenv("TOKEN_VALIDATOR_ENABLED", "false")
+	t.Setenv("CHOREO_ISSUER", "")
+	t.Setenv("CHOREO_AUDIENCE", "")
+
+	expiredTok := createMockToken(map[string]interface{}{
+		"email": "alice@wso2.com",
+		"exp":   time.Now().Add(-5 * time.Minute).Unix(),
+	})
+
+	for _, badSkew := range []string{"Inf", "+Inf", "-Inf", "NaN", "-5", "abc"} {
+		t.Run("skew_"+badSkew, func(t *testing.T) {
+			t.Setenv("JWT_CLOCK_SKEW_SECONDS", badSkew)
+			if em := ExtractEmailFromJWT(context.Background(), expiredTok); em != "" {
+				t.Fatalf("expected non-finite/invalid clock skew %q to fall back to 60s and reject expired token, got %q", badSkew, em)
+			}
+		})
+	}
+}

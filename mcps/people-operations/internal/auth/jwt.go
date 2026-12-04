@@ -24,9 +24,11 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"math/big"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -300,9 +302,118 @@ func isTokenValidatorEnabled() bool {
 	return val == "true" || val == "1"
 }
 
+const defaultClockSkew = 60 * time.Second
+
+// parseAllowedClaimValues parses an optional JSON-array or comma-separated allowlist from env.
+// Absent or whitespace-only values return (nil, nil) (unset/optional).
+// Non-empty malformed JSON, non-string array entries, or configs normalizing to zero valid entries
+// return an error so callers fail closed instead of disabling claim validation.
+func parseAllowedClaimValues(envKey string) ([]string, error) {
+	raw := strings.TrimSpace(os.Getenv(envKey))
+	if raw == "" {
+		return nil, nil
+	}
+	if strings.HasPrefix(raw, "[") {
+		var rawItems []interface{}
+		if err := json.Unmarshal([]byte(raw), &rawItems); err != nil {
+			return nil, fmt.Errorf("invalid %s JSON allowlist: %w", envKey, err)
+		}
+		if len(rawItems) == 0 {
+			return nil, fmt.Errorf("invalid %s configuration: JSON allowlist must not be empty", envKey)
+		}
+		allowed := make([]string, 0, len(rawItems))
+		for _, item := range rawItems {
+			strVal, ok := item.(string)
+			if !ok {
+				return nil, fmt.Errorf("invalid %s configuration: JSON allowlist entries must be strings", envKey)
+			}
+			trimmed := strings.TrimSpace(strVal)
+			if trimmed == "" {
+				return nil, fmt.Errorf("invalid %s configuration: JSON allowlist entries must be non-empty", envKey)
+			}
+			allowed = append(allowed, trimmed)
+		}
+		return allowed, nil
+	}
+	parts := strings.Split(raw, ",")
+	allowed := make([]string, 0, len(parts))
+	for _, part := range parts {
+		if trimmed := strings.TrimSpace(part); trimmed != "" {
+			allowed = append(allowed, trimmed)
+		}
+	}
+	if len(allowed) == 0 {
+		return nil, fmt.Errorf("invalid %s configuration: non-empty allowlist normalized to zero entries", envKey)
+	}
+	return allowed, nil
+}
+
+// getClockSkew returns the configured JWT clock skew leeway duration (defaults to 60s).
+// Non-finite (Inf/NaN), negative, or unparseable values fall back to defaultClockSkew.
+func getClockSkew() time.Duration {
+	raw := strings.TrimSpace(os.Getenv("JWT_CLOCK_SKEW_SECONDS"))
+	if raw != "" {
+		secs, err := strconv.ParseFloat(raw, 64)
+		if err == nil && !math.IsNaN(secs) && !math.IsInf(secs, 0) && secs >= 0 {
+			return time.Duration(secs * float64(time.Second))
+		}
+		slog.Warn("Invalid JWT_CLOCK_SKEW_SECONDS; falling back to default", "value", raw, "default", defaultClockSkew)
+	}
+	return defaultClockSkew
+}
+
+// validateIssuerAndAudience validates JWT iss and aud claims against configured allowlists.
+func validateIssuerAndAudience(
+	issuer string,
+	audiences []string,
+	allowedIssuers []string,
+	allowedAudiences []string,
+) bool {
+	if len(allowedIssuers) > 0 {
+		trimmedIss := strings.TrimSpace(issuer)
+		matchedIss := false
+		for _, allowed := range allowedIssuers {
+			if trimmedIss != "" && trimmedIss == allowed {
+				matchedIss = true
+				break
+			}
+		}
+		if !matchedIss {
+			slog.Warn("Rejected JWT: issuer is missing or not allowed", "iss", issuer)
+			return false
+		}
+	}
+
+	if len(allowedAudiences) > 0 {
+		matchedAud := false
+		for _, tokenAud := range audiences {
+			trimmedAud := strings.TrimSpace(tokenAud)
+			if trimmedAud == "" {
+				continue
+			}
+			for _, allowed := range allowedAudiences {
+				if trimmedAud == allowed {
+					matchedAud = true
+					break
+				}
+			}
+			if matchedAud {
+				break
+			}
+		}
+		if !matchedAud {
+			slog.Warn("Rejected JWT: audience is missing or not allowed", "aud", audiences)
+			return false
+		}
+	}
+
+	return true
+}
+
 // ExtractEmailFromJWT extracts and verifies identity from an incoming JWT.
-// Enforces structural integrity, alg validation (rejects none), expiration (exp),
-// context cancellation, and cryptographic signature verification when enabled or in production.
+// Enforces structural integrity, alg validation (rejects none), expiration (exp/nbf),
+// configured issuer (iss) and audience (aud) validation, context cancellation,
+// and cryptographic signature verification when enabled or in production.
 func ExtractEmailFromJWT(ctx context.Context, tokenStr string) string {
 	if ctx == nil {
 		ctx = context.Background()
@@ -361,14 +472,16 @@ func ExtractEmailFromJWT(ctx context.Context, tokenStr string) string {
 	}
 
 	var claims struct {
-		Email             string `json:"email"`
-		Sub               string `json:"sub"`
-		Username          string `json:"username"`
-		PreferredUsername string `json:"preferred_username"`
-		WSO2Email         string `json:"http://wso2.org/claims/emailaddress"`
-		WSO2Username      string `json:"http://wso2.org/claims/username"`
-		Exp               int64  `json:"exp"`
-		Nbf               int64  `json:"nbf"`
+		Email             string           `json:"email"`
+		Sub               string           `json:"sub"`
+		Username          string           `json:"username"`
+		PreferredUsername string           `json:"preferred_username"`
+		WSO2Email         string           `json:"http://wso2.org/claims/emailaddress"`
+		WSO2Username      string           `json:"http://wso2.org/claims/username"`
+		Iss               string           `json:"iss"`
+		Aud               jwt.ClaimStrings `json:"aud"`
+		Exp               int64            `json:"exp"`
+		Nbf               int64            `json:"nbf"`
 	}
 	if err := json.Unmarshal(payloadBytes, &claims); err != nil {
 		slog.Warn("Rejected JWT: malformed payload JSON")
@@ -376,16 +489,32 @@ func ExtractEmailFromJWT(ctx context.Context, tokenStr string) string {
 	}
 
 	now := time.Now().Unix()
+	clockSkew := getClockSkew()
+	skewSec := int64(clockSkew / time.Second)
 	if claims.Exp <= 0 {
 		slog.Warn("Rejected JWT: missing or non-positive exp claim", "exp", claims.Exp)
 		return ""
 	}
-	if now > claims.Exp {
+	if now > claims.Exp+skewSec {
 		slog.Warn("Rejected JWT: token has expired", "exp", claims.Exp, "now", now)
 		return ""
 	}
-	if claims.Nbf > 0 && now < claims.Nbf {
+	if claims.Nbf > 0 && now+skewSec < claims.Nbf {
 		slog.Warn("Rejected JWT: token not yet valid (nbf)", "nbf", claims.Nbf, "now", now)
+		return ""
+	}
+
+	allowedIssuers, err := parseAllowedClaimValues("CHOREO_ISSUER")
+	if err != nil {
+		slog.Error("Rejected JWT due to invalid CHOREO_ISSUER configuration", "err", err)
+		return ""
+	}
+	allowedAudiences, err := parseAllowedClaimValues("CHOREO_AUDIENCE")
+	if err != nil {
+		slog.Error("Rejected JWT due to invalid CHOREO_AUDIENCE configuration", "err", err)
+		return ""
+	}
+	if !validateIssuerAndAudience(claims.Iss, claims.Aud, allowedIssuers, allowedAudiences) {
 		return ""
 	}
 
@@ -397,16 +526,33 @@ func ExtractEmailFromJWT(ctx context.Context, tokenStr string) string {
 			return ""
 		}
 
+		parserOpts := []jwt.ParserOption{
+			jwt.WithExpirationRequired(),
+			jwt.WithLeeway(clockSkew),
+		}
+		if len(allowedIssuers) == 1 {
+			parserOpts = append(parserOpts, jwt.WithIssuer(allowedIssuers[0]))
+		}
+		if len(allowedAudiences) == 1 {
+			parserOpts = append(parserOpts, jwt.WithAudience(allowedAudiences[0]))
+		}
+
 		parsedToken, err := jwt.Parse(tokenStr, func(t *jwt.Token) (interface{}, error) {
 			if _, ok := t.Method.(*jwt.SigningMethodRSA); !ok {
 				return nil, fmt.Errorf("unexpected signing method: %v", t.Header["alg"])
 			}
 			kid, _ := t.Header["kid"].(string)
 			return getPublicKey(ctx, jwksURL, kid)
-		})
+		}, parserOpts...)
 
 		if err != nil || !parsedToken.Valid {
 			slog.Warn("Rejected JWT: cryptographic signature verification failed", "err", err)
+			return ""
+		}
+
+		verifiedIss, _ := parsedToken.Claims.GetIssuer()
+		verifiedAud, _ := parsedToken.Claims.GetAudience()
+		if !validateIssuerAndAudience(verifiedIss, verifiedAud, allowedIssuers, allowedAudiences) {
 			return ""
 		}
 	}

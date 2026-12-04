@@ -19,6 +19,7 @@
 import base64
 import json
 import logging
+import math
 import os
 import threading
 import time
@@ -256,11 +257,129 @@ def resolve_token(incoming_token: str) -> str:
     return ""
 
 
+DEFAULT_CLOCK_SKEW_SECONDS = 60.0
+
+
+def _parse_allowed_values(env_key: str, setting_val: Optional[str]) -> Tuple[List[str], bool]:
+    """
+    Parses an optional JSON-array or comma-separated allowlist from environment or settings.
+    Returns (allowed_values, is_valid):
+      - Absent or whitespace-only values are treated as unset: ([], True).
+      - Non-empty malformed JSON, non-string array elements, or configs normalizing to
+        zero valid entries fail closed: ([], False).
+    """
+    if env_key in os.environ:
+        raw = os.environ[env_key]
+    else:
+        raw = setting_val or ""
+    cleaned = raw.strip()
+    if not cleaned:
+        return [], True
+
+    if cleaned.startswith("["):
+        try:
+            parsed = json.loads(cleaned)
+        except Exception as err:
+            logger.error("Invalid %s JSON allowlist configuration: %s", env_key, err)
+            return [], False
+        if not isinstance(parsed, list) or len(parsed) == 0:
+            logger.error("Invalid %s configuration: JSON allowlist must be a non-empty string array", env_key)
+            return [], False
+        values: List[str] = []
+        for item in parsed:
+            if not isinstance(item, str) or not item.strip():
+                logger.error(
+                    "Invalid %s configuration: JSON allowlist entries must be non-empty strings",
+                    env_key,
+                )
+                return [], False
+            values.append(item.strip())
+        return values, True
+
+    values = [item.strip() for item in cleaned.split(",") if item.strip()]
+    if not values:
+        logger.error("Invalid %s configuration: non-empty allowlist normalized to zero entries", env_key)
+        return [], False
+    return values, True
+
+
+def _validate_clock_skew_candidate(raw_val: Any, source: str) -> Optional[float]:
+    """Returns a finite non-negative float clock skew or None if invalid."""
+    try:
+        parsed = float(raw_val)
+    except (TypeError, ValueError):
+        logger.warning(
+            "Invalid JWT_CLOCK_SKEW_SECONDS from %s (%r); falling back to %.1fs",
+            source,
+            raw_val,
+            DEFAULT_CLOCK_SKEW_SECONDS,
+        )
+        return None
+    if not math.isfinite(parsed) or parsed < 0.0:
+        logger.warning(
+            "Non-finite or negative JWT_CLOCK_SKEW_SECONDS from %s (%r); falling back to %.1fs",
+            source,
+            raw_val,
+            DEFAULT_CLOCK_SKEW_SECONDS,
+        )
+        return None
+    return parsed
+
+
+def _get_clock_skew_seconds() -> float:
+    """
+    Returns configured JWT clock skew leeway in seconds (defaults to 60.0s).
+    Rejects non-finite (inf/-inf/nan), negative, or unparseable values from both
+    JWT_CLOCK_SKEW_SECONDS and settings.JWT_CLOCK_SKEW_SECONDS consistently by
+    falling back to DEFAULT_CLOCK_SKEW_SECONDS (60.0s).
+    """
+    if "JWT_CLOCK_SKEW_SECONDS" in os.environ:
+        raw_env = os.environ["JWT_CLOCK_SKEW_SECONDS"].strip()
+        if raw_env:
+            validated = _validate_clock_skew_candidate(raw_env, "env")
+            return validated if validated is not None else DEFAULT_CLOCK_SKEW_SECONDS
+
+    setting_val = getattr(settings, "JWT_CLOCK_SKEW_SECONDS", DEFAULT_CLOCK_SKEW_SECONDS)
+    validated = _validate_clock_skew_candidate(setting_val, "settings")
+    return validated if validated is not None else DEFAULT_CLOCK_SKEW_SECONDS
+
+
+def _validate_issuer_and_audience(
+    claims: Dict[str, Any],
+    allowed_issuers: List[str],
+    allowed_audiences: List[str],
+) -> bool:
+    """Validates JWT iss and aud claims against configured allowlists."""
+    if allowed_issuers:
+        iss_val = claims.get("iss")
+        if not isinstance(iss_val, str) or iss_val.strip() not in allowed_issuers:
+            logger.warning("Rejected JWT: issuer '%s' is missing or not allowed", iss_val)
+            return False
+
+    if allowed_audiences:
+        aud_val = claims.get("aud")
+        token_audiences: List[str] = []
+        if isinstance(aud_val, str) and aud_val.strip():
+            token_audiences = [aud_val.strip()]
+        elif isinstance(aud_val, list):
+            token_audiences = [
+                item.strip()
+                for item in aud_val
+                if isinstance(item, str) and item.strip()
+            ]
+        if not any(aud in allowed_audiences for aud in token_audiences):
+            logger.warning("Rejected JWT: audience '%s' is missing or not allowed", aud_val)
+            return False
+
+    return True
+
+
 def extract_email_from_jwt(token_str: str) -> str:
     """
     Extracts and verifies user email identity from an incoming JWT.
     Enforces 3-part format, algorithm allowlist, expiration (exp/nbf),
-    and cryptographic JWKS signature verification when enabled or in production.
+    configured issuer (iss) and audience (aud) validation, and
+    cryptographic JWKS signature verification when enabled or in production.
     """
     if not token_str:
         return ""
@@ -307,17 +426,26 @@ def extract_email_from_jwt(token_str: str) -> str:
         return ""
 
     now = int(time.time())
+    clock_skew = _get_clock_skew_seconds()
     exp = claims.get("exp")
     if not isinstance(exp, (int, float)) or exp <= 0:
         logger.warning("Rejected JWT: missing or non-positive exp claim")
         return ""
-    if now > exp:
+    if now > exp + clock_skew:
         logger.warning("Rejected JWT: token has expired (exp=%s, now=%s)", exp, now)
         return ""
 
     nbf = claims.get("nbf")
-    if isinstance(nbf, (int, float)) and nbf > 0 and now < nbf:
+    if isinstance(nbf, (int, float)) and nbf > 0 and now + clock_skew < nbf:
         logger.warning("Rejected JWT: token not yet valid (nbf=%s, now=%s)", nbf, now)
+        return ""
+
+    allowed_issuers, issuers_valid = _parse_allowed_values("CHOREO_ISSUER", settings.CHOREO_ISSUER)
+    allowed_audiences, audiences_valid = _parse_allowed_values("CHOREO_AUDIENCE", settings.CHOREO_AUDIENCE)
+    if not issuers_valid or not audiences_valid:
+        return ""
+
+    if not _validate_issuer_and_audience(claims, allowed_issuers, allowed_audiences):
         return ""
 
     # 3. Cryptographic Signature Verification
@@ -335,17 +463,28 @@ def extract_email_from_jwt(token_str: str) -> str:
         kid = str(header.get("kid") or "").strip()
         try:
             pub_key = _get_public_key(jwks_url, kid)
-            jwt.decode(
-                cleaned,
-                key=pub_key,
-                algorithms=[alg.upper()],
-                options={
-                    "verify_signature": True,
-                    "verify_aud": False,
-                    "verify_iss": False,
-                    "verify_exp": True,
-                },
-            )
+            required_claims = ["exp"]
+            decode_kwargs: Dict[str, Any] = {
+                "key": pub_key,
+                "algorithms": [alg.upper()],
+                "leeway": clock_skew,
+            }
+            if allowed_issuers:
+                required_claims.append("iss")
+                decode_kwargs["issuer"] = (
+                    allowed_issuers[0] if len(allowed_issuers) == 1 else allowed_issuers
+                )
+            if allowed_audiences:
+                required_claims.append("aud")
+                decode_kwargs["audience"] = allowed_audiences
+            decode_kwargs["options"] = {
+                "verify_signature": True,
+                "verify_iss": bool(allowed_issuers),
+                "verify_aud": bool(allowed_audiences),
+                "verify_exp": True,
+                "require": required_claims,
+            }
+            claims = jwt.decode(cleaned, **decode_kwargs)
         except Exception as err:
             logger.warning("Rejected JWT: cryptographic signature verification failed: %s", err)
             return ""
