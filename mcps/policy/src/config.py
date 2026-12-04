@@ -74,9 +74,12 @@ class Settings(BaseSettings):
     EMBEDDING_CACHE_TTL_SECONDS: float = 1800.0
     EMBEDDING_MOCK_FALLBACK: bool = False
 
-    # Authentication & JWT Validation (Choreo API Gateway / Asgardeo)
+    # Authentication & JWT Validation (Choreo API Gateway)
     TOKEN_VALIDATOR_ENABLED: bool = False
     CHOREO_JWKS_URL: str = "https://gateway.api.choreo.dev/.wellknown/jwks"
+    CHOREO_ISSUER: Optional[str] = None
+    CHOREO_AUDIENCE: Optional[str] = None
+    JWT_CLOCK_SKEW_SECONDS: float = 60.0
     DEV_MOCK_USER_ENABLED: bool = False
     DEV_STAGING_TOKEN: Optional[str] = None
     SEARCH_TIMEOUT_SECONDS: float = 10.0

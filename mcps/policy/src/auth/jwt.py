@@ -256,11 +256,72 @@ def resolve_token(incoming_token: str) -> str:
     return ""
 
 
+def _parse_allowed_values(env_key: str, setting_val: Optional[str]) -> List[str]:
+    """Parses a JSON array or comma-separated allowlist from environment or settings."""
+    if env_key in os.environ:
+        raw = os.environ[env_key]
+    else:
+        raw = setting_val or ""
+    cleaned = raw.strip()
+    if not cleaned:
+        return []
+    if cleaned.startswith("["):
+        try:
+            parsed = json.loads(cleaned)
+            if isinstance(parsed, list):
+                return [str(item).strip() for item in parsed if isinstance(item, str) and item.strip()]
+        except Exception:
+            pass
+    return [item.strip() for item in cleaned.split(",") if item.strip()]
+
+
+def _get_clock_skew_seconds() -> float:
+    """Returns configured JWT clock skew leeway in seconds (defaults to 60.0s)."""
+    raw = os.getenv("JWT_CLOCK_SKEW_SECONDS")
+    if raw is not None and raw.strip():
+        try:
+            return max(0.0, float(raw.strip()))
+        except ValueError:
+            pass
+    return max(0.0, float(getattr(settings, "JWT_CLOCK_SKEW_SECONDS", 60.0)))
+
+
+def _validate_issuer_and_audience(
+    claims: Dict[str, Any],
+    allowed_issuers: List[str],
+    allowed_audiences: List[str],
+) -> bool:
+    """Validates JWT iss and aud claims against configured allowlists."""
+    if allowed_issuers:
+        iss_val = claims.get("iss")
+        if not isinstance(iss_val, str) or iss_val.strip() not in allowed_issuers:
+            logger.warning("Rejected JWT: issuer '%s' is missing or not allowed", iss_val)
+            return False
+
+    if allowed_audiences:
+        aud_val = claims.get("aud")
+        token_audiences: List[str] = []
+        if isinstance(aud_val, str) and aud_val.strip():
+            token_audiences = [aud_val.strip()]
+        elif isinstance(aud_val, list):
+            token_audiences = [
+                item.strip()
+                for item in aud_val
+                if isinstance(item, str) and item.strip()
+            ]
+        if not any(aud in allowed_audiences for aud in token_audiences):
+            logger.warning("Rejected JWT: audience '%s' is missing or not allowed", aud_val)
+            return False
+
+    return True
+
+
 def extract_email_from_jwt(token_str: str) -> str:
     """
     Extracts and verifies user email identity from an incoming JWT.
     Enforces 3-part format, algorithm allowlist, expiration (exp/nbf),
-    and cryptographic JWKS signature verification when enabled or in production.
+    configured issuer (iss) and audience (aud) validation, and
+    cryptographic JWKS signature verification when enabled or in production.
     """
     if not token_str:
         return ""
@@ -307,17 +368,24 @@ def extract_email_from_jwt(token_str: str) -> str:
         return ""
 
     now = int(time.time())
+    clock_skew = _get_clock_skew_seconds()
     exp = claims.get("exp")
     if not isinstance(exp, (int, float)) or exp <= 0:
         logger.warning("Rejected JWT: missing or non-positive exp claim")
         return ""
-    if now > exp:
+    if now > exp + clock_skew:
         logger.warning("Rejected JWT: token has expired (exp=%s, now=%s)", exp, now)
         return ""
 
     nbf = claims.get("nbf")
-    if isinstance(nbf, (int, float)) and nbf > 0 and now < nbf:
+    if isinstance(nbf, (int, float)) and nbf > 0 and now + clock_skew < nbf:
         logger.warning("Rejected JWT: token not yet valid (nbf=%s, now=%s)", nbf, now)
+        return ""
+
+    allowed_issuers = _parse_allowed_values("CHOREO_ISSUER", settings.CHOREO_ISSUER)
+    allowed_audiences = _parse_allowed_values("CHOREO_AUDIENCE", settings.CHOREO_AUDIENCE)
+
+    if not _validate_issuer_and_audience(claims, allowed_issuers, allowed_audiences):
         return ""
 
     # 3. Cryptographic Signature Verification
@@ -335,17 +403,26 @@ def extract_email_from_jwt(token_str: str) -> str:
         kid = str(header.get("kid") or "").strip()
         try:
             pub_key = _get_public_key(jwks_url, kid)
-            jwt.decode(
-                cleaned,
-                key=pub_key,
-                algorithms=[alg.upper()],
-                options={
-                    "verify_signature": True,
-                    "verify_aud": False,
-                    "verify_iss": False,
-                    "verify_exp": True,
-                },
-            )
+            required_claims = ["exp"]
+            decode_kwargs: Dict[str, Any] = {
+                "key": pub_key,
+                "algorithms": [alg.upper()],
+                "leeway": clock_skew,
+            }
+            if allowed_issuers:
+                required_claims.append("iss")
+                decode_kwargs["issuer"] = allowed_issuers
+            if allowed_audiences:
+                required_claims.append("aud")
+                decode_kwargs["audience"] = allowed_audiences
+            decode_kwargs["options"] = {
+                "verify_signature": True,
+                "verify_iss": bool(allowed_issuers),
+                "verify_aud": bool(allowed_audiences),
+                "verify_exp": True,
+                "require": required_claims,
+            }
+            claims = jwt.decode(cleaned, **decode_kwargs)
         except Exception as err:
             logger.warning("Rejected JWT: cryptographic signature verification failed: %s", err)
             return ""
