@@ -24,6 +24,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"math/big"
 	"net/http"
 	"os"
@@ -301,23 +302,38 @@ func isTokenValidatorEnabled() bool {
 	return val == "true" || val == "1"
 }
 
-// parseAllowedClaimValues parses a JSON array or comma-separated environment variable into trimmed values.
-func parseAllowedClaimValues(envKey string) []string {
+const defaultClockSkew = 60 * time.Second
+
+// parseAllowedClaimValues parses an optional JSON-array or comma-separated allowlist from env.
+// Absent or whitespace-only values return (nil, nil) (unset/optional).
+// Non-empty malformed JSON, non-string array entries, or configs normalizing to zero valid entries
+// return an error so callers fail closed instead of disabling claim validation.
+func parseAllowedClaimValues(envKey string) ([]string, error) {
 	raw := strings.TrimSpace(os.Getenv(envKey))
 	if raw == "" {
-		return nil
+		return nil, nil
 	}
 	if strings.HasPrefix(raw, "[") {
-		var jsonList []string
-		if err := json.Unmarshal([]byte(raw), &jsonList); err == nil {
-			allowed := make([]string, 0, len(jsonList))
-			for _, item := range jsonList {
-				if trimmed := strings.TrimSpace(item); trimmed != "" {
-					allowed = append(allowed, trimmed)
-				}
-			}
-			return allowed
+		var rawItems []interface{}
+		if err := json.Unmarshal([]byte(raw), &rawItems); err != nil {
+			return nil, fmt.Errorf("invalid %s JSON allowlist: %w", envKey, err)
 		}
+		if len(rawItems) == 0 {
+			return nil, fmt.Errorf("invalid %s configuration: JSON allowlist must not be empty", envKey)
+		}
+		allowed := make([]string, 0, len(rawItems))
+		for _, item := range rawItems {
+			strVal, ok := item.(string)
+			if !ok {
+				return nil, fmt.Errorf("invalid %s configuration: JSON allowlist entries must be strings", envKey)
+			}
+			trimmed := strings.TrimSpace(strVal)
+			if trimmed == "" {
+				return nil, fmt.Errorf("invalid %s configuration: JSON allowlist entries must be non-empty", envKey)
+			}
+			allowed = append(allowed, trimmed)
+		}
+		return allowed, nil
 	}
 	parts := strings.Split(raw, ",")
 	allowed := make([]string, 0, len(parts))
@@ -326,18 +342,24 @@ func parseAllowedClaimValues(envKey string) []string {
 			allowed = append(allowed, trimmed)
 		}
 	}
-	return allowed
+	if len(allowed) == 0 {
+		return nil, fmt.Errorf("invalid %s configuration: non-empty allowlist normalized to zero entries", envKey)
+	}
+	return allowed, nil
 }
 
 // getClockSkew returns the configured JWT clock skew leeway duration (defaults to 60s).
+// Non-finite (Inf/NaN), negative, or unparseable values fall back to defaultClockSkew.
 func getClockSkew() time.Duration {
 	raw := strings.TrimSpace(os.Getenv("JWT_CLOCK_SKEW_SECONDS"))
 	if raw != "" {
-		if secs, err := strconv.ParseFloat(raw, 64); err == nil && secs >= 0 {
+		secs, err := strconv.ParseFloat(raw, 64)
+		if err == nil && !math.IsNaN(secs) && !math.IsInf(secs, 0) && secs >= 0 {
 			return time.Duration(secs * float64(time.Second))
 		}
+		slog.Warn("Invalid JWT_CLOCK_SKEW_SECONDS; falling back to default", "value", raw, "default", defaultClockSkew)
 	}
-	return 60 * time.Second
+	return defaultClockSkew
 }
 
 // validateIssuerAndAudience validates JWT iss and aud claims against configured allowlists.
@@ -482,8 +504,16 @@ func ExtractEmailFromJWT(ctx context.Context, tokenStr string) string {
 		return ""
 	}
 
-	allowedIssuers := parseAllowedClaimValues("CHOREO_ISSUER")
-	allowedAudiences := parseAllowedClaimValues("CHOREO_AUDIENCE")
+	allowedIssuers, err := parseAllowedClaimValues("CHOREO_ISSUER")
+	if err != nil {
+		slog.Error("Rejected JWT due to invalid CHOREO_ISSUER configuration", "err", err)
+		return ""
+	}
+	allowedAudiences, err := parseAllowedClaimValues("CHOREO_AUDIENCE")
+	if err != nil {
+		slog.Error("Rejected JWT due to invalid CHOREO_AUDIENCE configuration", "err", err)
+		return ""
+	}
 	if !validateIssuerAndAudience(claims.Iss, claims.Aud, allowedIssuers, allowedAudiences) {
 		return ""
 	}

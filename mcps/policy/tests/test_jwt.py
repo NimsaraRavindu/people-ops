@@ -251,3 +251,58 @@ def test_extract_email_accepts_json_array_audience_and_wso2_apim_issuer(monkeypa
         f"{_encode_segment({'email': 'nimsara@wso2.com', 'exp': now + 300, 'iss': 'wso2.org/products/am', 'aud': 'YW2Q2KbBWLYB5_AkKxSN3U8WSHUa'})}.sig"
     )
     assert extract_email_from_jwt(tok_ok) == "nimsara@wso2.com"
+
+
+def test_extract_email_fails_closed_on_malformed_allowlists(monkeypatch):
+    monkeypatch.setenv("ENVIRONMENT", "development")
+    monkeypatch.setenv("ENV", "development")
+    monkeypatch.setenv("TOKEN_VALIDATOR_ENABLED", "false")
+
+    now = int(time.time())
+    tok = (
+        f"{_encode_segment({'alg': 'RS256'})}."
+        f"{_encode_segment({'email': 'alice@wso2.com', 'exp': now + 300, 'iss': 'wso2.org/products/am', 'aud': 'other-aud'})}.sig"
+    )
+
+    for bad_val in ('[123]', '[" "]', '[]', '[bad-json', ',,,'):
+        monkeypatch.setenv("CHOREO_AUDIENCE", bad_val)
+        monkeypatch.delenv("CHOREO_ISSUER", raising=False)
+        assert extract_email_from_jwt(tok) == "", f"expected {bad_val!r} to fail closed"
+
+        monkeypatch.delenv("CHOREO_AUDIENCE", raising=False)
+        monkeypatch.setenv("CHOREO_ISSUER", bad_val)
+        assert extract_email_from_jwt(tok) == "", f"expected issuer {bad_val!r} to fail closed"
+
+
+def test_extract_email_rejects_infinite_and_nan_clock_skew(monkeypatch):
+    from src.config import settings
+
+    monkeypatch.setenv("ENVIRONMENT", "development")
+    monkeypatch.setenv("ENV", "development")
+    monkeypatch.setenv("TOKEN_VALIDATOR_ENABLED", "false")
+    monkeypatch.delenv("CHOREO_ISSUER", raising=False)
+    monkeypatch.delenv("CHOREO_AUDIENCE", raising=False)
+
+    now = int(time.time())
+    expired_tok = (
+        f"{_encode_segment({'alg': 'RS256'})}."
+        f"{_encode_segment({'email': 'alice@wso2.com', 'exp': now - 300})}.sig"
+    )
+
+    # Non-finite values from env must fall back to 60s, rejecting 300s-expired token
+    for bad_skew in ("inf", "-inf", "nan", "-10", "not-a-number"):
+        monkeypatch.setenv("JWT_CLOCK_SKEW_SECONDS", bad_skew)
+        assert extract_email_from_jwt(expired_tok) == ""
+
+    # Non-finite values from settings must also fall back to 60s
+    monkeypatch.delenv("JWT_CLOCK_SKEW_SECONDS", raising=False)
+    monkeypatch.setattr(settings, "JWT_CLOCK_SKEW_SECONDS", float("inf"))
+    assert extract_email_from_jwt(expired_tok) == ""
+
+    # Finite value 0 still disables leeway cleanly
+    monkeypatch.setenv("JWT_CLOCK_SKEW_SECONDS", "0")
+    recently_expired = (
+        f"{_encode_segment({'alg': 'RS256'})}."
+        f"{_encode_segment({'email': 'alice@wso2.com', 'exp': now - 10})}.sig"
+    )
+    assert extract_email_from_jwt(recently_expired) == ""

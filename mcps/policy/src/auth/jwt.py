@@ -19,6 +19,7 @@
 import base64
 import json
 import logging
+import math
 import os
 import threading
 import time
@@ -256,34 +257,91 @@ def resolve_token(incoming_token: str) -> str:
     return ""
 
 
-def _parse_allowed_values(env_key: str, setting_val: Optional[str]) -> List[str]:
-    """Parses a JSON array or comma-separated allowlist from environment or settings."""
+DEFAULT_CLOCK_SKEW_SECONDS = 60.0
+
+
+def _parse_allowed_values(env_key: str, setting_val: Optional[str]) -> Tuple[List[str], bool]:
+    """
+    Parses an optional JSON-array or comma-separated allowlist from environment or settings.
+    Returns (allowed_values, is_valid):
+      - Absent or whitespace-only values are treated as unset: ([], True).
+      - Non-empty malformed JSON, non-string array elements, or configs normalizing to
+        zero valid entries fail closed: ([], False).
+    """
     if env_key in os.environ:
         raw = os.environ[env_key]
     else:
         raw = setting_val or ""
     cleaned = raw.strip()
     if not cleaned:
-        return []
+        return [], True
+
     if cleaned.startswith("["):
         try:
             parsed = json.loads(cleaned)
-            if isinstance(parsed, list):
-                return [str(item).strip() for item in parsed if isinstance(item, str) and item.strip()]
-        except Exception:
-            pass
-    return [item.strip() for item in cleaned.split(",") if item.strip()]
+        except Exception as err:
+            logger.error("Invalid %s JSON allowlist configuration: %s", env_key, err)
+            return [], False
+        if not isinstance(parsed, list) or len(parsed) == 0:
+            logger.error("Invalid %s configuration: JSON allowlist must be a non-empty string array", env_key)
+            return [], False
+        values: List[str] = []
+        for item in parsed:
+            if not isinstance(item, str) or not item.strip():
+                logger.error(
+                    "Invalid %s configuration: JSON allowlist entries must be non-empty strings",
+                    env_key,
+                )
+                return [], False
+            values.append(item.strip())
+        return values, True
+
+    values = [item.strip() for item in cleaned.split(",") if item.strip()]
+    if not values:
+        logger.error("Invalid %s configuration: non-empty allowlist normalized to zero entries", env_key)
+        return [], False
+    return values, True
+
+
+def _validate_clock_skew_candidate(raw_val: Any, source: str) -> Optional[float]:
+    """Returns a finite non-negative float clock skew or None if invalid."""
+    try:
+        parsed = float(raw_val)
+    except (TypeError, ValueError):
+        logger.warning(
+            "Invalid JWT_CLOCK_SKEW_SECONDS from %s (%r); falling back to %.1fs",
+            source,
+            raw_val,
+            DEFAULT_CLOCK_SKEW_SECONDS,
+        )
+        return None
+    if not math.isfinite(parsed) or parsed < 0.0:
+        logger.warning(
+            "Non-finite or negative JWT_CLOCK_SKEW_SECONDS from %s (%r); falling back to %.1fs",
+            source,
+            raw_val,
+            DEFAULT_CLOCK_SKEW_SECONDS,
+        )
+        return None
+    return parsed
 
 
 def _get_clock_skew_seconds() -> float:
-    """Returns configured JWT clock skew leeway in seconds (defaults to 60.0s)."""
-    raw = os.getenv("JWT_CLOCK_SKEW_SECONDS")
-    if raw is not None and raw.strip():
-        try:
-            return max(0.0, float(raw.strip()))
-        except ValueError:
-            pass
-    return max(0.0, float(getattr(settings, "JWT_CLOCK_SKEW_SECONDS", 60.0)))
+    """
+    Returns configured JWT clock skew leeway in seconds (defaults to 60.0s).
+    Rejects non-finite (inf/-inf/nan), negative, or unparseable values from both
+    JWT_CLOCK_SKEW_SECONDS and settings.JWT_CLOCK_SKEW_SECONDS consistently by
+    falling back to DEFAULT_CLOCK_SKEW_SECONDS (60.0s).
+    """
+    if "JWT_CLOCK_SKEW_SECONDS" in os.environ:
+        raw_env = os.environ["JWT_CLOCK_SKEW_SECONDS"].strip()
+        if raw_env:
+            validated = _validate_clock_skew_candidate(raw_env, "env")
+            return validated if validated is not None else DEFAULT_CLOCK_SKEW_SECONDS
+
+    setting_val = getattr(settings, "JWT_CLOCK_SKEW_SECONDS", DEFAULT_CLOCK_SKEW_SECONDS)
+    validated = _validate_clock_skew_candidate(setting_val, "settings")
+    return validated if validated is not None else DEFAULT_CLOCK_SKEW_SECONDS
 
 
 def _validate_issuer_and_audience(
@@ -382,8 +440,10 @@ def extract_email_from_jwt(token_str: str) -> str:
         logger.warning("Rejected JWT: token not yet valid (nbf=%s, now=%s)", nbf, now)
         return ""
 
-    allowed_issuers = _parse_allowed_values("CHOREO_ISSUER", settings.CHOREO_ISSUER)
-    allowed_audiences = _parse_allowed_values("CHOREO_AUDIENCE", settings.CHOREO_AUDIENCE)
+    allowed_issuers, issuers_valid = _parse_allowed_values("CHOREO_ISSUER", settings.CHOREO_ISSUER)
+    allowed_audiences, audiences_valid = _parse_allowed_values("CHOREO_AUDIENCE", settings.CHOREO_AUDIENCE)
+    if not issuers_valid or not audiences_valid:
+        return ""
 
     if not _validate_issuer_and_audience(claims, allowed_issuers, allowed_audiences):
         return ""
@@ -411,7 +471,9 @@ def extract_email_from_jwt(token_str: str) -> str:
             }
             if allowed_issuers:
                 required_claims.append("iss")
-                decode_kwargs["issuer"] = allowed_issuers
+                decode_kwargs["issuer"] = (
+                    allowed_issuers[0] if len(allowed_issuers) == 1 else allowed_issuers
+                )
             if allowed_audiences:
                 required_claims.append("aud")
                 decode_kwargs["audience"] = allowed_audiences

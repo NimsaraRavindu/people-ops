@@ -800,3 +800,53 @@ func TestExtractEmailAcceptsJSONArrayAudienceAndClockSkew(t *testing.T) {
 		t.Fatalf("expected token beyond 60s clock skew to be rejected, got %q", em)
 	}
 }
+
+func TestExtractEmailFailsClosedOnMalformedAllowlists(t *testing.T) {
+	t.Setenv("ENVIRONMENT", "development")
+	t.Setenv("TOKEN_VALIDATOR_ENABLED", "false")
+
+	tok := createMockToken(map[string]interface{}{
+		"email": "alice@wso2.com",
+		"iss":   "wso2.org/products/am",
+		"aud":   "other-client",
+	})
+
+	malformed := []string{`[" "]`, `,,,`, `[123]`, `[]`, `[invalid-json`}
+	for _, val := range malformed {
+		t.Run("audience_"+val, func(t *testing.T) {
+			t.Setenv("CHOREO_AUDIENCE", val)
+			t.Setenv("CHOREO_ISSUER", "")
+			if em := ExtractEmailFromJWT(context.Background(), tok); em != "" {
+				t.Fatalf("expected malformed CHOREO_AUDIENCE %q to fail closed, got %q", val, em)
+			}
+		})
+		t.Run("issuer_"+val, func(t *testing.T) {
+			t.Setenv("CHOREO_ISSUER", val)
+			t.Setenv("CHOREO_AUDIENCE", "")
+			if em := ExtractEmailFromJWT(context.Background(), tok); em != "" {
+				t.Fatalf("expected malformed CHOREO_ISSUER %q to fail closed, got %q", val, em)
+			}
+		})
+	}
+}
+
+func TestExtractEmailRejectsNonFiniteClockSkew(t *testing.T) {
+	t.Setenv("ENVIRONMENT", "development")
+	t.Setenv("TOKEN_VALIDATOR_ENABLED", "false")
+	t.Setenv("CHOREO_ISSUER", "")
+	t.Setenv("CHOREO_AUDIENCE", "")
+
+	expiredTok := createMockToken(map[string]interface{}{
+		"email": "alice@wso2.com",
+		"exp":   time.Now().Add(-5 * time.Minute).Unix(),
+	})
+
+	for _, badSkew := range []string{"Inf", "+Inf", "-Inf", "NaN", "-5", "abc"} {
+		t.Run("skew_"+badSkew, func(t *testing.T) {
+			t.Setenv("JWT_CLOCK_SKEW_SECONDS", badSkew)
+			if em := ExtractEmailFromJWT(context.Background(), expiredTok); em != "" {
+				t.Fatalf("expected non-finite/invalid clock skew %q to fall back to 60s and reject expired token, got %q", badSkew, em)
+			}
+		})
+	}
+}
