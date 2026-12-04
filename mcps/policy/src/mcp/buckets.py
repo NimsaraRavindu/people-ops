@@ -16,7 +16,8 @@
 
 """PO_POLICIES capability bucket and tool definitions."""
 
-from typing import Optional
+from typing import List, Optional
+from .legal import get_legal_bucket
 from .models import BucketKit, InputSchema, Tool, ToolProperty
 
 
@@ -131,10 +132,23 @@ def get_policy_bucket() -> BucketKit:
     )
 
 
+def get_all_buckets() -> List[BucketKit]:
+    """Returns every bucket this MCP exposes through /register.
+
+    To add a bucket: define it in its own module under src/mcp/, add it here, map its
+    tools to a Drive folder in main.py, and add the folder to the sync in pipeline.py.
+    Bucket names must be unique across all MCPs registered with the orchestrator.
+    """
+    return [
+        get_policy_bucket(),
+        get_legal_bucket(),
+    ]
+
+
 def get_tool(name: str) -> Optional[Tool]:
-    """Searches for a registered tool definition by name."""
-    bucket = get_policy_bucket()
-    for tool in bucket.tools:
-        if tool.name == name:
-            return tool
+    """Searches every registered bucket for a tool definition by name."""
+    for bucket in get_all_buckets():
+        for tool in bucket.tools:
+            if tool.name == name:
+                return tool
     return None

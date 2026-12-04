@@ -1,11 +1,11 @@
 # WSO2 Policy MCP Server (Unified Python Service)
 
 Unified **Model Context Protocol (MCP)** server and automated **Google Drive Ingestion Pipeline**
-for WSO2 People Operations HR Policies and Training Playbooks.
+for WSO2 People Operations HR Policies and Training Playbooks, and WSO2 Legal documents and policies.
 
 ## Architecture Highlights
 - **Single Unified Service (`PORT=8080`)**: Combines MCP capability discovery (`/register`), semantic vector
-  search (`/tools/query_policy`, `/tools/query_training`), and scheduled Google Drive document ingestion
+  search (`/tools/query_policy`, `/tools/query_training`, `/tools/query_legal_policy`), and scheduled Google Drive document ingestion
   (`APScheduler`) in one FastAPI process.
 - **In-Process MIT-Licensed Embeddings**: Uses `fastembed` with **`BAAI/bge-base-en-v1.5`** (768 dimensions,
   INT8 ONNX CPU) plus a thread-safe **LRU TTL query cache** (`QueryEmbeddingCache`) with zero external API
@@ -19,9 +19,10 @@ for WSO2 People Operations HR Policies and Training Playbooks.
 | :--- | :--- | :--- |
 | `GET` | `/health` | Service liveness & PostgreSQL connectivity check |
 | `GET` | `/ready` | Readiness check verifying schema initialization & DB health |
-| `GET` | `/register` | Returns `PO_POLICIES` capability bucket (`query_policy`, `query_training`) |
+| `GET` | `/register` | Returns the `PO_POLICIES` (`query_policy`, `query_training`) and `LEGAL_POLICIES` (`query_legal_policy`) capability buckets |
 | `POST` | `/tools/query_policy` | Semantic search over HR policy documents |
 | `POST` | `/tools/query_training` | Semantic search over Training & Certification playbooks |
+| `POST` | `/tools/query_legal_policy` | Semantic search over Legal documents and policies (`LEGAL_DRIVE_FOLDER_ID`) |
 
 ## Local Development
 

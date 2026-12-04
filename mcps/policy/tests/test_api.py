@@ -157,11 +157,12 @@ async def test_register_endpoint():
         resp = await client.get("/register")
         assert resp.status_code == 200
         kits = resp.json()
-        assert len(kits) == 1
-        assert kits[0]["bucket"] == "PO_POLICIES"
+        assert [k["bucket"] for k in kits] == ["PO_POLICIES", "LEGAL_POLICIES"]
         assert kits[0]["domain"] == "People Operations"
         tool_names = [t["name"] for t in kits[0]["tools"]]
         assert tool_names == ["query_policy", "query_training"]
+        assert kits[1]["domain"] == "Legal"
+        assert [t["name"] for t in kits[1]["tools"]] == ["query_legal_policy"]
 
 
 @pytest.mark.asyncio

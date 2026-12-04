@@ -71,7 +71,7 @@ paths:
   /register:
     get:
       summary: Discover MCP capabilities
-      description: Returns registered capability buckets and tool definitions for Agent Core.
+      description: Returns registered capability buckets and tool definitions for Agent Core (PO_POLICIES with query_policy and query_training, and LEGAL_POLICIES with query_legal_policy).
       security: []
       responses:
         "200":
@@ -214,6 +214,72 @@ paths:
                   type: string
                   description: Natural language training or certification question
                   example: How do I get a certification voucher?
+                top_k:
+                  type: integer
+                  description: Maximum number of excerpts to return (1-10)
+                  default: 7
+                  example: 7
+      responses:
+        "200":
+          description: Search results
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  query:
+                    type: string
+                  results:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        document:
+                          type: string
+                        excerpt:
+                          type: string
+                        similarity:
+                          type: number
+                  source_count:
+                    type: integer
+        "400":
+          description: Invalid request payload or missing query
+        "401":
+          description: Unauthorized - missing or invalid token
+        "500":
+          description: Internal server or search error
+  /tools/query_legal_policy:
+    post:
+      summary: Query legal policies
+      description: Search WSO2 Legal documents and policies (NDAs and governing law, contract review and signing authority, anti-corruption, export control and sanctions, whistleblowing) using semantic search.
+      security:
+        - BearerAuth: []
+      parameters:
+        - in: header
+          name: Authorization
+          required: false
+          schema:
+            type: string
+          description: Bearer user JWT assertion
+        - in: header
+          name: X-JWT-Assertion
+          required: false
+          schema:
+            type: string
+          description: Downstream identity token passed from Agent Core
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - query
+              properties:
+                query:
+                  type: string
+                  description: Natural language legal or compliance question
+                  example: Can I give a gift to a government official?
                 top_k:
                   type: integer
                   description: Maximum number of excerpts to return (1-10)
