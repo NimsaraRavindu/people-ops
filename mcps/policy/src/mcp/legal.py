@@ -29,12 +29,20 @@ def get_legal_bucket() -> BucketKit:
     """
     prompt_fragment = (
         "LEGAL_POLICIES — WSO2 Legal documents and policies Q&A:\n"
-        "1. Use 'query_legal_policy' for questions about WSO2's legal documents and policies: NDAs "
-        "(the standard Mutual NDA, its clauses, term, exclusions, remedies), which WSO2 entity "
-        "contracts and which governing law applies by country, how to get an NDA generated and "
-        "signed, contract review and signing authority, anti-corruption and bribery (gifts, "
-        "hospitality, facilitation payments, government officials), export control and trade "
-        "sanctions, and whistleblowing (reporting a concern, confidentiality, non-retaliation).\n"
+        "1. Use 'query_legal_policy' for any question about WSO2's Legal documents and policies. The "
+        "documents in the Legal folder decide what is covered, not this list; Legal adds new ones over "
+        "time. Covered today, for example: NDAs (the standard Mutual NDA, its clauses, term, "
+        "exclusions, remedies), which WSO2 entity contracts and which governing law applies by "
+        "country, how to get an NDA generated and signed, contract review and signing authority, "
+        "anti-corruption and bribery (gifts, hospitality, facilitation payments, government "
+        "officials), export control and trade sanctions, whistleblowing (reporting a concern, "
+        "confidentiality, non-retaliation), data protection and privacy (GDPR and other data "
+        "protection laws, personal data, the WSO2 DPA, customer data protection questions), DORA "
+        "for EU financial services customers, and partner resale and referral contracts.\n"
+        "1a. A question about what a legal or regulatory term means (\"What is GDPR?\", \"What is "
+        "DORA?\", \"What are sanctions?\") is in scope, not general knowledge: search for it and "
+        "answer from the excerpts. Only if nothing relevant is returned, say so and refer the user "
+        f"to {LEGAL_TEAM_CONTACT}.\n"
         "2. ALWAYS call 'query_legal_policy' before answering, and answer ONLY from the excerpts "
         "it returns. Do not use outside knowledge of law.\n"
         "3. ALWAYS cite the official document name in your answer: \"Per the {document_name}, ...\".\n"
@@ -60,9 +68,10 @@ def get_legal_bucket() -> BucketKit:
         description=(
             "Semantic knowledge retrieval for WSO2's Legal documents and policies: NDAs, contracting "
             "entities and governing law, contract review and signing, anti-corruption, export "
-            "control and sanctions, and whistleblowing."
+            "control and sanctions, whistleblowing, data protection and privacy (GDPR, DPA), DORA, "
+            "and partner resale and referral contracts."
         ),
-        version="2026-12-03.1",
+        version="2026-12-07.1",
         trigger_phrases=[
             "nda",
             "ndas",
@@ -128,9 +137,10 @@ def get_legal_bucket() -> BucketKit:
                 description=(
                     "Search WSO2's Legal documents and policies using semantic search: the Mutual "
                     "NDA, WSO2 entities and governing law by country, the NDA process, contract "
-                    "review and signing authority, and the anti-corruption, export control and "
-                    "sanctions, and whistleblower policies. Returns relevant excerpts with "
-                    "document names."
+                    "review and signing authority, the anti-corruption, export control and "
+                    "sanctions, and whistleblower policies, data protection and privacy (GDPR, DPA), "
+                    "DORA, partner resale and referral contracts, and any other Legal document. "
+                    "Returns relevant excerpts with document names."
                 ),
                 input_schema=InputSchema(
                     type="object",
