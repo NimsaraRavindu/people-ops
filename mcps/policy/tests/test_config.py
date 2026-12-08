@@ -138,3 +138,21 @@ def test_environment_production_activates_tls_when_env_unset(monkeypatch):
     cfg = Settings(DB_SSL=None, DATABASE_URL=None, _env_file=None)
     dsn = cfg.get_database_dsn()
     assert "sslmode=verify-full" in dsn
+
+
+def test_unset_environment_and_validator_default_fail_closed(monkeypatch):
+    """Verify unset ENVIRONMENT and TOKEN_VALIDATOR_ENABLED fail closed to production."""
+    for key in ("ENVIRONMENT", "ENV", "APP_ENV", "TOKEN_VALIDATOR_ENABLED"):
+        monkeypatch.delenv(key, raising=False)
+    cfg = Settings(DB_SSL=None, DATABASE_URL=None, _env_file=None)
+    assert cfg.ENVIRONMENT == "production"
+    assert cfg.TOKEN_VALIDATOR_ENABLED is True
+    assert "sslmode=verify-full" in cfg.get_database_dsn()
+
+
+def test_env_development_alone_allows_dev_mode(monkeypatch):
+    monkeypatch.setenv("ENV", "development")
+    monkeypatch.delenv("ENVIRONMENT", raising=False)
+    cfg = Settings(DB_SSL=None, DATABASE_URL=None, _env_file=None)
+    assert cfg.ENVIRONMENT == "development"
+    assert "sslmode=disable" in cfg.get_database_dsn()

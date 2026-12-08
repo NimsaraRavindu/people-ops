@@ -26,9 +26,9 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 class Settings(BaseSettings):
     """Configuration loaded from environment variables and .env file."""
 
-    # Server Configuration
+    # Server Configuration (defaults to 'production' for fail-closed security)
     ENV: Optional[str] = None
-    ENVIRONMENT: str = "development"
+    ENVIRONMENT: str = "production"
     PORT: int = 8080
     LOG_LEVEL: str = "info"
 
@@ -75,7 +75,7 @@ class Settings(BaseSettings):
     EMBEDDING_MOCK_FALLBACK: bool = False
 
     # Authentication & JWT Validation (Choreo API Gateway)
-    TOKEN_VALIDATOR_ENABLED: bool = False
+    TOKEN_VALIDATOR_ENABLED: bool = True
     CHOREO_JWKS_URL: str = "https://gateway.api.choreo.dev/.wellknown/jwks"
     CHOREO_ISSUER: Optional[str] = None
     CHOREO_AUDIENCE: Optional[str] = None

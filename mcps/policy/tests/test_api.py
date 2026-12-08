@@ -119,6 +119,28 @@ async def test_ready_endpoint_db_not_initialized():
 
 
 @pytest.mark.asyncio
+async def test_ready_endpoint_returns_503_while_local_embedder_initializing(monkeypatch):
+    import src.ingestion.embedder as emb_mod
+
+    monkeypatch.setattr(emb_mod.embedder, "provider", "local")
+    monkeypatch.setattr(emb_mod, "_fastembed_model", None)
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        with patch("src.main._db_initialized", True), patch(
+            "src.main.check_db_health", new_callable=AsyncMock, return_value=True
+        ):
+            resp = await client.get("/ready")
+            assert resp.status_code == 503
+            assert "Embedding model is initializing" in resp.json()["detail"]
+
+            monkeypatch.setattr(emb_mod, "_fastembed_model", object())
+            resp_ready = await client.get("/ready")
+            assert resp_ready.status_code == 200
+            assert resp_ready.json()["status"] == "ready"
+
+
+@pytest.mark.asyncio
 async def test_ready_endpoint_recovers_after_db_initialized():
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as client:

@@ -260,6 +260,11 @@ async def ready() -> ReadyResponse:
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Database connectivity unavailable",
         )
+    if not embedder.is_ready():
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Embedding model is initializing",
+        )
     return ReadyResponse(status="ready", database="connected")
 
 
@@ -370,7 +375,7 @@ async def execute_tool(tool_name: str, request: Request) -> JSONResponse:
             timeout=settings.SEARCH_TIMEOUT_SECONDS,
         )
     except Exception as e:
-        logger.error("Failed to embed query: %s", e)
+        logger.error("Failed to embed query: %s (%s)", type(e).__name__, e)
         return JSONResponse(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             content={"error": "Failed to embed query"},
