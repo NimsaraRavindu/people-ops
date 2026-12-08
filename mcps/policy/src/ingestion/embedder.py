@@ -141,6 +141,12 @@ class TextEmbedder:
             ttl_seconds=settings.EMBEDDING_CACHE_TTL_SECONDS,
         )
 
+    def is_ready(self) -> bool:
+        """Returns True when the configured embedding backend is initialized and ready for queries."""
+        if self.provider in ("local", "fastembed"):
+            return _fastembed_model is not None
+        return True
+
     async def warmup(self) -> None:
         """Pre-warms the local ONNX embedding model at service startup to avoid cold-start latency."""
         if self.provider in ("local", "fastembed"):
