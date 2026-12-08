@@ -59,6 +59,7 @@ def _routed_bucket(message: str) -> Optional[str]:
         "Is a business gift to a supplier allowed?",
         "Can WSO2 sponsor an event run by a customer?",
         "How do I generate an NDA?",
+        'Can I pay a small "speed fee" to get routine work done?',
     ],
 )
 def test_legal_questions_still_reach_legal(question):
@@ -80,3 +81,30 @@ def test_hr_questions_with_gift_or_sponsorship_are_not_sent_to_legal(question):
 def test_no_single_word_gift_or_sponsorship_trigger():
     triggers = {_clean(t) for t in get_legal_bucket().trigger_phrases}
     assert not triggers & {"gift", "gifts", "sponsorship"}
+
+
+# ── Scope: the Legal folder's documents decide what is covered, not a fixed topic list ──
+
+def test_legal_scope_is_the_documents_not_a_fixed_list():
+    prompt = get_legal_bucket().prompt_fragment
+    assert "The documents in the Legal folder decide what is covered, not this list" in prompt
+    # Today's documents include data protection, DORA and partner contracts (the Legal-Sales FAQs).
+    for topic in ("data protection and privacy (GDPR", "the WSO2 DPA", "DORA", "partner resale and referral contracts"):
+        assert topic in prompt
+
+
+def test_definition_questions_are_searched_not_declined():
+    prompt = get_legal_bucket().prompt_fragment
+    assert "1a. A question about what a legal or regulatory term means" in prompt
+    assert "is in scope, not general knowledge: search for it" in prompt
+    # The no-result fallback is written once, in Rule 4; Rule 1a points to it.
+    assert "answer from the excerpts (Rules 2–4 apply)" in prompt
+    assert prompt.count("refer the user to") == 0
+
+
+def test_descriptions_name_the_new_topics():
+    kit = get_legal_bucket()
+    assert "data protection and privacy (GDPR, DPA), DORA" in kit.description
+    tool = next(t for t in kit.tools if t.name == "query_legal_policy")
+    assert "DORA" in tool.description and "any other Legal document" in tool.description
+    assert kit.version == "2026-12-08.1"
