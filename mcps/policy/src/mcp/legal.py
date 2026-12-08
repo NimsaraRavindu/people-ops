@@ -41,8 +41,7 @@ def get_legal_bucket() -> BucketKit:
         "for EU financial services customers, and partner resale and referral contracts.\n"
         "1a. A question about what a legal or regulatory term means (\"What is GDPR?\", \"What is "
         "DORA?\", \"What are sanctions?\") is in scope, not general knowledge: search for it and "
-        "answer from the excerpts. Only if nothing relevant is returned, say so and refer the user "
-        f"to {LEGAL_TEAM_CONTACT}.\n"
+        "answer from the excerpts (Rules 2–4 apply).\n"
         "2. ALWAYS call 'query_legal_policy' before answering, and answer ONLY from the excerpts "
         "it returns. Do not use outside knowledge of law.\n"
         "3. ALWAYS cite the official document name in your answer: \"Per the {document_name}, ...\".\n"
@@ -71,7 +70,10 @@ def get_legal_bucket() -> BucketKit:
             "control and sanctions, whistleblowing, data protection and privacy (GDPR, DPA), DORA, "
             "and partner resale and referral contracts."
         ),
-        version="2026-12-07.1",
+        version="2026-12-08.1",
+        # Routing reads only these phrases and the description, never the documents. When Legal
+        # adds a document on a new topic, add the topic to the description and, if questions
+        # about it use words not listed here, a trigger phrase, or they may not reach Legal.
         trigger_phrases=[
             "nda",
             "ndas",
@@ -94,6 +96,9 @@ def get_legal_bucket() -> BucketKit:
             "bribery",
             "bribe",
             "facilitation payment",
+            # The Legal-Sales FAQ's name for a facilitation payment ("Can I pay a small speed
+            # fee to get routine work done?"); without it the question went to People Ops.
+            "speed fee",
             "government official",
             "fcpa",
             # Anti-corruption topics that do not say "bribe". Without these, "Can I
