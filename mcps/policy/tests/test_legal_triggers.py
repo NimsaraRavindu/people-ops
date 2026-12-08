@@ -104,7 +104,31 @@ def test_definition_questions_are_searched_not_declined():
 
 def test_descriptions_name_the_new_topics():
     kit = get_legal_bucket()
-    assert "data protection and privacy (GDPR, DPA), DORA" in kit.description
+    assert "data protection (GDPR, DPA), DORA" in kit.description
     tool = next(t for t in kit.tools if t.name == "query_legal_policy")
     assert "DORA" in tool.description and "any other Legal document" in tool.description
-    assert kit.version == "2026-12-08.1"
+    assert kit.version == "2026-12-08.2"
+
+
+def test_description_fits_the_orchestrator_triage_limit():
+    # run_triage in the orchestrator's router.py keeps only the first 200 characters.
+    description = " ".join(get_legal_bucket().description.split())
+    assert len(description) <= 200
+    for topic in ("NDA", "GDPR", "DORA", "export control", "whistleblowing", "partner resale"):
+        assert topic in description
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "What is GDPR?",
+        "Is WSO2 GDPR compliant?",
+        "Will you sign our DPA?",
+        "Who are your subprocessors?",
+        "Are you DORA compliant?",
+        "What is DORA?",
+        "Can you sign our DORA addendum?",
+    ],
+)
+def test_data_protection_and_dora_questions_reach_legal_by_keyword(question):
+    assert _routed_bucket(question) == "LEGAL_POLICIES"

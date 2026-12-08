@@ -64,13 +64,16 @@ def get_legal_bucket() -> BucketKit:
     return BucketKit(
         bucket="LEGAL_POLICIES",
         domain="Legal",
+        # The orchestrator's triage step reads only the first 200 characters of a bucket's
+        # description (router.py, run_triage), so every topic must fit within 200 characters.
+        # The earlier, longer description put GDPR and DORA past the cut, and triage sent
+        # "Are you DORA compliant?" to UNKNOWN.
         description=(
-            "Semantic knowledge retrieval for WSO2's Legal documents and policies: NDAs, contracting "
-            "entities and governing law, contract review and signing, anti-corruption, export "
-            "control and sanctions, whistleblowing, data protection and privacy (GDPR, DPA), DORA, "
-            "and partner resale and referral contracts."
+            "WSO2 Legal documents: NDAs, governing law, contracts and signing, data protection "
+            "(GDPR, DPA), DORA, anti-corruption, export control and sanctions, whistleblowing, "
+            "partner resale and referral."
         ),
-        version="2026-12-08.1",
+        version="2026-12-08.2",
         # Routing reads only these phrases and the description, never the documents. When Legal
         # adds a document on a new topic, add the topic to the description and, if questions
         # about it use words not listed here, a trigger phrase, or they may not reach Legal.
@@ -95,6 +98,13 @@ def get_legal_bucket() -> BucketKit:
             "corruption",
             "bribery",
             "bribe",
+            # Data protection and DORA (the Legal-Sales FAQs). Whole words, so they also route
+            # when the vector router is unavailable and only the pre-filter and triage run.
+            "gdpr",
+            "dpa",
+            "subprocessor",
+            "subprocessors",
+            "dora",
             "facilitation payment",
             # The Legal-Sales FAQ's name for a facilitation payment ("Can I pay a small speed
             # fee to get routine work done?"); without it the question went to People Ops.
