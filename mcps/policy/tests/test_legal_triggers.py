@@ -107,7 +107,7 @@ def test_descriptions_name_the_new_topics():
     assert "data protection (GDPR, DPA), DORA" in kit.description
     tool = next(t for t in kit.tools if t.name == "query_legal_policy")
     assert "DORA" in tool.description and "any other Legal document" in tool.description
-    assert kit.version == "2026-12-08.2"
+    assert kit.version == "2026-12-09.1"
 
 
 def test_description_fits_the_orchestrator_triage_limit():
@@ -132,3 +132,13 @@ def test_description_fits_the_orchestrator_triage_limit():
 )
 def test_data_protection_and_dora_questions_reach_legal_by_keyword(question):
     assert _routed_bucket(question) == "LEGAL_POLICIES"
+
+
+# ── Citations link to the source document ──
+
+@pytest.mark.parametrize("kit", [get_legal_bucket(), get_policy_bucket()], ids=["legal", "po"])
+def test_citations_link_to_the_document_url_from_the_search(kit):
+    prompt = kit.prompt_fragment
+    assert "Per the [{document_name}]({url})" in prompt
+    assert "Copy the url exactly as returned; never build, shorten or change one" in prompt
+    assert kit.version == "2026-12-09.1"

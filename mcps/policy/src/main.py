@@ -47,6 +47,17 @@ from .ingestion.pipeline import run_full_sync
 from .mcp.buckets import get_all_buckets, get_tool
 from .mcp.models import BucketKit, SearchResultItem, ToolResponse
 
+# A Google Drive file id: letters, digits, "-" and "_".
+_DRIVE_FILE_ID = re.compile(r"^[A-Za-z0-9_-]{10,200}$")
+
+
+def drive_file_url(file_id: Optional[str]) -> Optional[str]:
+    """The Google Drive address that opens a synced document, or None for an id
+    that is not a Drive file id (a document loaded from elsewhere)."""
+    if not file_id or not _DRIVE_FILE_ID.match(file_id):
+        return None
+    return f"https://drive.google.com/open?id={file_id}"
+
 # Structured logging setup
 logging.basicConfig(
     level=getattr(logging, settings.LOG_LEVEL.upper(), logging.INFO),
@@ -409,6 +420,7 @@ async def execute_tool(tool_name: str, request: Request) -> JSONResponse:
             document=row["document_name"],
             excerpt=row["excerpt"],
             similarity=float(row["similarity_score"]),
+            url=drive_file_url(row.get("document_id")),
         )
         for row in rows
         if float(row["similarity_score"]) >= min_sim

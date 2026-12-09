@@ -29,7 +29,10 @@ def get_policy_bucket() -> BucketKit:
         "benefits, code of conduct, work-from-home, disciplinary procedures, and sabbatical policy.\n"
         "2. Use 'query_training' for questions regarding WSO2 training programs, certification "
         "exams, badges, promo codes, or escalation contacts.\n"
-        "3. ALWAYS cite the official document name in your answer: \"Per the {document_name}, ...\".\n"
+        "3. ALWAYS cite the official document name in your answer, as a Markdown link to the "
+        "document's 'url' from the search result: \"Per the [{document_name}]({url}), ...\". Copy "
+        "the url exactly as returned; never build, shorten or change one. A result without a url "
+        "is cited by name only.\n"
         "4. If the initial search excerpts are incomplete, ambiguous, or do not sufficiently cover "
         "the user's specific scenario, re-query using the appropriate tool ('query_policy' for HR "
         "policies or 'query_training' for training playbooks) with alternative keywords, synonyms, "
@@ -52,7 +55,7 @@ def get_policy_bucket() -> BucketKit:
         description=(
             "Semantic knowledge retrieval for official WSO2 HR policies and training certifications."
         ),
-        version="2026-10-19.1",
+        version="2026-12-09.1",
         trigger_phrases=[
             "policy",
             "policies",
