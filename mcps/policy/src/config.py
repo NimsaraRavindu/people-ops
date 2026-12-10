@@ -69,6 +69,8 @@ class Settings(BaseSettings):
     POLICY_DRIVE_FOLDER_ID: Optional[str] = None
     HR_POLICY_DRIVE_FOLDER_ID: Optional[str] = None
     TRAINING_DRIVE_FOLDER_ID: Optional[str] = None
+    # Legal documents and policies (LEGAL_POLICIES bucket, query_legal_policy)
+    LEGAL_DRIVE_FOLDER_ID: Optional[str] = None
 
     # Embedding Provider ("local" with FastEmbed BAAI/bge-base-en-v1.5, or "dummy" for mock)
     EMBEDDING_PROVIDER: str = "local"
@@ -142,6 +144,11 @@ class Settings(BaseSettings):
     def training_folder_id(self) -> str:
         """Returns the resolved Training Google Drive folder ID."""
         return self.TRAINING_DRIVE_FOLDER_ID or os.getenv("TRAINING_DRIVE_FOLDER_ID") or ""
+
+    @property
+    def legal_folder_id(self) -> str:
+        """Returns the resolved Legal Google Drive folder ID."""
+        return self.LEGAL_DRIVE_FOLDER_ID or os.getenv("LEGAL_DRIVE_FOLDER_ID") or ""
 
     def is_production_environment(self) -> bool:
         """Returns True when running in production mode, rejecting conflicting ENV/ENVIRONMENT."""

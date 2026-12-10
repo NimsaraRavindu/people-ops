@@ -16,7 +16,7 @@
 
 """Pydantic data models for the Policy MCP Server contract."""
 
-from typing import Dict, List
+from typing import Dict, List, Optional
 from pydantic import BaseModel, Field
 
 
@@ -64,6 +64,9 @@ class SearchResultItem(BaseModel):
     document: str
     excerpt: str
     similarity: float
+    # Where the source document can be opened (its Google Drive address), so an
+    # answer can link to it. None when the document has no Drive file id.
+    url: Optional[str] = None
 
 
 class ToolResponse(BaseModel):

@@ -368,6 +368,7 @@ async def search_similar_chunks(
 
     base_query = """
         SELECT
+            pd.id AS document_id,
             pd.name AS document_name,
             pc.content AS excerpt,
             pc.chunk_index,
