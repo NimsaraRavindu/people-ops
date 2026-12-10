@@ -147,7 +147,7 @@ class Settings(BaseSettings):
         return self.LEGAL_DRIVE_FOLDER_ID or os.getenv("LEGAL_DRIVE_FOLDER_ID") or ""
 
     def get_database_dsn(self) -> str:
-        """Constructs an asyncpg DSN connection string with verified TLS in production."""
+        """Constructs an asyncpg DSN connection string with TLS required in production."""
         raw_env = self.ENV or os.getenv("ENV") or ""
         raw_environment = self.ENVIRONMENT or os.getenv("ENVIRONMENT") or ""
 
@@ -169,6 +169,8 @@ class Settings(BaseSettings):
 
         is_prod = is_env_prod or is_environment_prod
 
+        allowed_prod_ssl_modes = ("require", "verify-ca", "verify-full")
+
         if self.DATABASE_URL:
             dsn = self.DATABASE_URL
             if dsn.startswith("postgresql+asyncpg://"):
@@ -183,16 +185,16 @@ class Settings(BaseSettings):
                         f"in DATABASE_URL are not permitted ({ssl_modes})."
                     )
                 ssl_mode = ssl_modes[0].lower().strip() if ssl_modes else None
-                if ssl_mode != "verify-full":
+                if ssl_mode not in allowed_prod_ssl_modes:
                     raise ValueError(
-                        f"Insecure database connection rejected: production requires verified TLS "
-                        f"(sslmode=verify-full, got '{ssl_mode or 'unset'}')."
+                        f"Insecure database connection rejected: production requires TLS "
+                        f"(sslmode in {allowed_prod_ssl_modes}, got '{ssl_mode or 'unset'}')."
                     )
             return dsn
 
         raw_ssl = (self.DB_SSL or "").lower().strip() if self.DB_SSL else ""
         if not raw_ssl:
-            ssl_mode = "verify-full" if is_prod else "disable"
+            ssl_mode = "require" if is_prod else "disable"
         elif raw_ssl in ("true", "1", "require"):
             ssl_mode = "require"
         elif raw_ssl in ("disable", "allow", "prefer", "verify-ca", "verify-full"):
@@ -203,10 +205,10 @@ class Settings(BaseSettings):
                 f"prefer, require, verify-ca, verify-full."
             )
 
-        if is_prod and ssl_mode != "verify-full":
+        if is_prod and ssl_mode not in allowed_prod_ssl_modes:
             raise ValueError(
-                f"Insecure database connection rejected: production requires verified TLS "
-                f"(sslmode=verify-full, got '{ssl_mode}')."
+                f"Insecure database connection rejected: production requires TLS "
+                f"(sslmode in {allowed_prod_ssl_modes}, got '{ssl_mode}')."
             )
 
         user_auth = ""

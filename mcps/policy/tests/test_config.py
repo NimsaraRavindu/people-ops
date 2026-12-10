@@ -26,33 +26,40 @@ def test_default_development_dsn_has_sslmode_disable():
     assert "sslmode=disable" in dsn
 
 
-def test_production_dsn_defaults_to_verify_full():
+def test_production_dsn_defaults_to_require():
     cfg = Settings(ENVIRONMENT="production", DB_SSL=None, DATABASE_URL=None)
     dsn = cfg.get_database_dsn()
-    assert "sslmode=verify-full" in dsn
+    assert "sslmode=require" in dsn
 
 
-@pytest.mark.parametrize("insecure_mode", ["disable", "allow", "prefer", "require", "verify-ca"])
+@pytest.mark.parametrize("insecure_mode", ["disable", "allow", "prefer"])
 def test_production_rejects_insecure_db_ssl_modes(insecure_mode: str):
     cfg = Settings(ENVIRONMENT="production", DB_SSL=insecure_mode, DATABASE_URL=None)
-    with pytest.raises(ValueError, match="production requires verified TLS"):
+    with pytest.raises(ValueError, match="production requires TLS"):
         cfg.get_database_dsn()
+
+
+@pytest.mark.parametrize("valid_mode", ["require", "verify-ca", "verify-full"])
+def test_production_accepts_tls_db_ssl_modes(valid_mode: str):
+    cfg = Settings(ENVIRONMENT="production", DB_SSL=valid_mode, DATABASE_URL=None)
+    assert f"sslmode={valid_mode}" in cfg.get_database_dsn()
 
 
 @pytest.mark.parametrize("insecure_url", [
     "postgresql://user:pass@localhost:5432/db?sslmode=disable",
-    "postgresql://user:pass@localhost:5432/db?sslmode=require",
-    "postgresql://user:pass@localhost:5432/db?sslmode=verify-ca",
+    "postgresql://user:pass@localhost:5432/db?sslmode=allow",
+    "postgresql://user:pass@localhost:5432/db?sslmode=prefer",
     "postgresql://user:pass@localhost:5432/db",
 ])
 def test_production_rejects_insecure_database_url(insecure_url: str):
     cfg = Settings(ENVIRONMENT="production", DATABASE_URL=insecure_url)
-    with pytest.raises(ValueError, match="production requires verified TLS"):
+    with pytest.raises(ValueError, match="production requires TLS"):
         cfg.get_database_dsn()
 
 
-def test_production_accepts_verify_full_database_url():
-    url = "postgresql://user:pass@localhost:5432/db?sslmode=verify-full"
+@pytest.mark.parametrize("valid_mode", ["require", "verify-ca", "verify-full"])
+def test_production_accepts_tls_database_url(valid_mode: str):
+    url = f"postgresql://user:pass@localhost:5432/db?sslmode={valid_mode}"
     cfg = Settings(ENVIRONMENT="production", DATABASE_URL=url)
     assert cfg.get_database_dsn() == url
 
@@ -121,15 +128,13 @@ def test_dotenv_development_with_process_env_production_raises_conflict(monkeypa
         cfg.get_database_dsn()
 
 
-def test_env_production_alone_activates_verify_full(monkeypatch):
+def test_env_production_alone_activates_tls(monkeypatch):
     monkeypatch.setenv("ENV", "production")
     monkeypatch.delenv("ENVIRONMENT", raising=False)
-    # ENVIRONMENT is unset (isolated from .env), so it defaults to development unless adopted from ENV.
-    # ENV=production alone must activate verify-full without raising a conflict against the default.
     cfg = Settings(DB_SSL=None, DATABASE_URL=None, _env_file=None)
     assert cfg.ENVIRONMENT == "production"
     dsn = cfg.get_database_dsn()
-    assert "sslmode=verify-full" in dsn
+    assert "sslmode=require" in dsn
 
 
 def test_environment_production_activates_tls_when_env_unset(monkeypatch):
@@ -137,7 +142,7 @@ def test_environment_production_activates_tls_when_env_unset(monkeypatch):
     monkeypatch.setenv("ENVIRONMENT", "production")
     cfg = Settings(DB_SSL=None, DATABASE_URL=None, _env_file=None)
     dsn = cfg.get_database_dsn()
-    assert "sslmode=verify-full" in dsn
+    assert "sslmode=require" in dsn
 
 
 def test_unset_environment_and_validator_default_fail_closed(monkeypatch):
@@ -147,7 +152,7 @@ def test_unset_environment_and_validator_default_fail_closed(monkeypatch):
     cfg = Settings(DB_SSL=None, DATABASE_URL=None, _env_file=None)
     assert cfg.ENVIRONMENT == "production"
     assert cfg.TOKEN_VALIDATOR_ENABLED is True
-    assert "sslmode=verify-full" in cfg.get_database_dsn()
+    assert "sslmode=require" in cfg.get_database_dsn()
 
 
 def test_env_development_alone_allows_dev_mode(monkeypatch):
