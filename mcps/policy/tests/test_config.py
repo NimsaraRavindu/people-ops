@@ -161,3 +161,19 @@ def test_env_development_alone_allows_dev_mode(monkeypatch):
     cfg = Settings(DB_SSL=None, DATABASE_URL=None, _env_file=None)
     assert cfg.ENVIRONMENT == "development"
     assert "sslmode=disable" in cfg.get_database_dsn()
+
+
+def test_database_schema_validation():
+    assert Settings(DB_SCHEMA=None, _env_file=None).get_database_schema() is None
+    assert Settings(DB_SCHEMA="  ", _env_file=None).get_database_schema() is None
+    assert (
+        Settings(DB_SCHEMA="peopleops_vector_db", _env_file=None).get_database_schema()
+        == "peopleops_vector_db"
+    )
+
+
+@pytest.mark.parametrize("bad_schema", ["public; DROP TABLE x;", "123bad", "bad-schema", "a.b"])
+def test_database_schema_rejects_invalid_identifiers(bad_schema: str):
+    cfg = Settings(DB_SCHEMA=bad_schema, _env_file=None)
+    with pytest.raises(ValueError, match="Invalid DB_SCHEMA"):
+        cfg.get_database_schema()

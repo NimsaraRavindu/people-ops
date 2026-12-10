@@ -17,10 +17,13 @@
 # Unified configuration settings for Policy MCP Server & Ingestion Pipeline.
 
 import os
+import re
 from typing import Optional
 from urllib.parse import parse_qs, quote, urlparse
 from pydantic import PrivateAttr
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+VALID_PG_IDENTIFIER_REGEX = re.compile(r"^[a-zA-Z_][a-zA-Z0-9_]*$")
 
 
 class Settings(BaseSettings):
@@ -51,6 +54,7 @@ class Settings(BaseSettings):
     DB_USER: Optional[str] = "postgres"
     DB_PASSWORD: Optional[str] = "postgres"
     DB_SSL: Optional[str] = None
+    DB_SCHEMA: Optional[str] = None
 
     # Google Drive OAuth Credentials (supports both POLICY_* and legacy HR_POLICY_* keys)
     POLICY_GOOGLE_OAUTH_CLIENT_ID: Optional[str] = None
@@ -139,8 +143,8 @@ class Settings(BaseSettings):
         """Returns the resolved Training Google Drive folder ID."""
         return self.TRAINING_DRIVE_FOLDER_ID or os.getenv("TRAINING_DRIVE_FOLDER_ID") or ""
 
-    def get_database_dsn(self) -> str:
-        """Constructs an asyncpg DSN connection string with TLS required in production."""
+    def is_production_environment(self) -> bool:
+        """Returns True when running in production mode, rejecting conflicting ENV/ENVIRONMENT."""
         raw_env = self.ENV or os.getenv("ENV") or ""
         raw_environment = self.ENVIRONMENT or os.getenv("ENVIRONMENT") or ""
 
@@ -160,7 +164,22 @@ class Settings(BaseSettings):
                     f"ENVIRONMENT='{raw_environment}' cannot specify opposing modes."
                 )
 
-        is_prod = is_env_prod or is_environment_prod
+        return is_env_prod or is_environment_prod
+
+    def get_database_schema(self) -> Optional[str]:
+        """Returns the validated PostgreSQL schema name when DB_SCHEMA is configured."""
+        if not self.DB_SCHEMA or not self.DB_SCHEMA.strip():
+            return None
+        schema = self.DB_SCHEMA.strip()
+        if not VALID_PG_IDENTIFIER_REGEX.match(schema):
+            raise ValueError(
+                f"Invalid DB_SCHEMA '{schema}': must match {VALID_PG_IDENTIFIER_REGEX.pattern}."
+            )
+        return schema
+
+    def get_database_dsn(self) -> str:
+        """Constructs an asyncpg DSN connection string with TLS required in production."""
+        is_prod = self.is_production_environment()
 
         allowed_prod_ssl_modes = ("require", "verify-ca", "verify-full")
 

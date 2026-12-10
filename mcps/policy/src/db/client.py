@@ -23,7 +23,7 @@ from typing import Any, Dict, List, Optional
 import asyncpg
 from pgvector.asyncpg import register_vector
 
-from ..config import settings
+from ..config import VALID_PG_IDENTIFIER_REGEX, settings
 
 logger = logging.getLogger("policy_ingestion.db")
 
@@ -47,6 +47,40 @@ def _get_pool_lock() -> asyncio.Lock:
     return _pool_lock
 
 
+async def _resolve_vector_schema(
+    conn: asyncpg.Connection,
+    preferred_schema: Optional[str],
+) -> Optional[str]:
+    """Detects the schema where pgvector's `vector` type is installed."""
+    schema = await conn.fetchval(
+        """
+        SELECT n.nspname
+        FROM pg_type t
+        JOIN pg_namespace n ON n.oid = t.typnamespace
+        WHERE t.typname = 'vector'
+        ORDER BY CASE
+            WHEN n.nspname = $1 THEN 0
+            WHEN n.nspname = 'public' THEN 1
+            ELSE 2
+        END
+        LIMIT 1;
+        """,
+        preferred_schema or "public",
+    )
+    if isinstance(schema, str) and VALID_PG_IDENTIFIER_REGEX.match(schema):
+        return schema
+    return None
+
+
+def _format_search_path(schemas: List[str]) -> str:
+    """Formats a deduplicated, validated PostgreSQL search_path string."""
+    ordered: List[str] = []
+    for name in schemas:
+        if name and VALID_PG_IDENTIFIER_REGEX.match(name) and name not in ordered:
+            ordered.append(name)
+    return ", ".join(f'"{name}"' for name in ordered)
+
+
 async def get_db_pool() -> asyncpg.Pool:
     """Returns or creates the global asyncpg connection pool (coroutine-safe)."""
     global _pool
@@ -56,19 +90,41 @@ async def get_db_pool() -> asyncpg.Pool:
         if _pool is not None:
             return _pool
         dsn = settings.get_database_dsn()
+        configured_schema = settings.get_database_schema()
         logger.info("Initializing PostgreSQL connection pool...")
 
         async def init_connection(conn: asyncpg.Connection):
-            # Register pgvector codec for vector encoding/decoding
-            await register_vector(conn)
+            # Auto-detect the schema containing pgvector's `vector` type (supports custom schemas
+            # such as peopleops_vector_db when `public` cannot be used).
+            vector_schema = await _resolve_vector_schema(conn, configured_schema)
+            if vector_schema:
+                current_schemas = await conn.fetchval("SELECT current_schemas(false);") or []
+                if vector_schema not in current_schemas:
+                    merged: List[str] = []
+                    if configured_schema:
+                        merged.append(configured_schema)
+                    merged.extend(current_schemas)
+                    merged.append(vector_schema)
+                    search_path = _format_search_path(merged)
+                    if search_path:
+                        await conn.execute(f"SET search_path TO {search_path};")
+                await register_vector(conn, schema=vector_schema)
+            else:
+                await register_vector(conn, schema=configured_schema or "public")
 
-        _pool = await asyncpg.create_pool(
-            dsn=dsn,
-            min_size=2,
-            max_size=10,
-            init=init_connection,
-            timeout=30.0,
-        )
+        pool_kwargs: Dict[str, Any] = {
+            "dsn": dsn,
+            "min_size": 2,
+            "max_size": 10,
+            "init": init_connection,
+            "timeout": 30.0,
+        }
+        if configured_schema:
+            pool_kwargs["server_settings"] = {
+                "search_path": f"{configured_schema}, public",
+            }
+
+        _pool = await asyncpg.create_pool(**pool_kwargs)
         logger.info("PostgreSQL connection pool initialized successfully.")
         return _pool
 
@@ -85,7 +141,21 @@ async def close_db_pool() -> None:
 
 
 async def init_db() -> None:
-    """Initializes tables and extensions from schema.sql."""
+    """Initializes tables/extensions in dev or verifies DML-only readiness in production."""
+    if settings.is_production_environment():
+        logger.info(
+            "Production environment: Skipping DDL schema creation. "
+            "Verifying DB connectivity (DML-only mode)..."
+        )
+        await close_db_pool()
+        pool = await get_db_pool()
+        async with pool.acquire() as conn:
+            await conn.fetchval("SELECT '[1]'::vector;")
+            await conn.fetchval("SELECT 1 FROM policy_documents LIMIT 1;")
+            await conn.fetchval("SELECT 1 FROM policy_chunks LIMIT 1;")
+        logger.info("Database connectivity and schema verified (DML-only mode).")
+        return
+
     schema_path = os.path.join(os.path.dirname(__file__), "schema.sql")
     if not os.path.exists(schema_path):
         logger.warning(f"Schema file not found at {schema_path}")
@@ -95,9 +165,13 @@ async def init_db() -> None:
         schema_sql = f.read()
 
     dsn = settings.get_database_dsn()
+    configured_schema = settings.get_database_schema()
     logger.info("Connecting to execute schema.sql migrations...")
     bootstrap_conn = await asyncpg.connect(dsn=dsn)
     try:
+        if configured_schema:
+            await bootstrap_conn.execute(f'CREATE SCHEMA IF NOT EXISTS "{configured_schema}";')
+            await bootstrap_conn.execute(f'SET search_path TO "{configured_schema}", public;')
         await bootstrap_conn.execute(schema_sql)
         logger.info("Database schema initialized successfully.")
     finally:
