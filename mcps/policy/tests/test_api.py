@@ -479,3 +479,41 @@ async def test_sync_drive_folder_empty_listing_prunes():
         assert stats["documents_pruned"] == 3
         mock_prune.assert_called_once_with("empty-folder-id", [])
 
+
+
+@pytest.mark.asyncio
+async def test_tools_query_returns_the_source_document_drive_url():
+    from src.main import drive_file_url
+
+    transport = ASGITransport(app=app)
+    token = _make_test_jwt()
+    mock_rows = [
+        {
+            "document_id": "1AbCdEfGhIjKlMnOpQrStUvWxYz_-12345",
+            "document_name": "Anti-Corruption Policy - V1.0.docx",
+            "excerpt": "Gifts to government officials are not allowed.",
+            "similarity_score": 0.9,
+        },
+        {
+            "document_id": "local:not-a-drive-id",
+            "document_name": "Local Doc.txt",
+            "excerpt": "Loaded from disk.",
+            "similarity_score": 0.8,
+        },
+    ]
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        with patch.object(settings, "LEGAL_DRIVE_FOLDER_ID", "legal-folder-123"), patch(
+            "src.main.search_similar_chunks", new_callable=AsyncMock, return_value=mock_rows
+        ):
+            resp = await client.post(
+                "/tools/query_legal_policy",
+                json={"query": "gift to a government official"},
+                headers={"X-JWT-Assertion": token},
+            )
+    assert resp.status_code == 200
+    results = resp.json()["results"]
+    assert results[0]["url"] == "https://drive.google.com/open?id=1AbCdEfGhIjKlMnOpQrStUvWxYz_-12345"
+    # Not a Drive file id: no link, so the answer cites the name only.
+    assert results[1]["url"] is None
+    assert drive_file_url(None) is None
+    assert drive_file_url("abc") is None

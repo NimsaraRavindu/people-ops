@@ -19,6 +19,7 @@
 from typing import List, Optional
 from .legal import get_legal_bucket
 from .models import BucketKit, InputSchema, Tool, ToolProperty
+from .rules import CITE_SOURCE_RULE
 
 
 def get_policy_bucket() -> BucketKit:
@@ -29,8 +30,8 @@ def get_policy_bucket() -> BucketKit:
         "benefits, code of conduct, work-from-home, disciplinary procedures, and sabbatical policy.\n"
         "2. Use 'query_training' for questions regarding WSO2 training programs, certification "
         "exams, badges, promo codes, or escalation contacts.\n"
-        "3. ALWAYS cite the official document name in your answer: \"Per the {document_name}, ...\".\n"
-        "4. If the initial search excerpts are incomplete, ambiguous, or do not sufficiently cover "
+        + CITE_SOURCE_RULE
+        + "4. If the initial search excerpts are incomplete, ambiguous, or do not sufficiently cover "
         "the user's specific scenario, re-query using the appropriate tool ('query_policy' for HR "
         "policies or 'query_training' for training playbooks) with alternative keywords, synonyms, "
         "or a higher top_k before concluding. Only if subsequent searches still yield no relevant "
@@ -52,7 +53,7 @@ def get_policy_bucket() -> BucketKit:
         description=(
             "Semantic knowledge retrieval for official WSO2 HR policies and training certifications."
         ),
-        version="2026-10-19.1",
+        version="2026-12-09.1",
         trigger_phrases=[
             "policy",
             "policies",

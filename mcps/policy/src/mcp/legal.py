@@ -17,6 +17,7 @@
 """LEGAL_POLICIES capability bucket: WSO2 Legal documents and policies."""
 
 from .models import BucketKit, InputSchema, Tool, ToolProperty
+from .rules import CITE_SOURCE_RULE
 
 LEGAL_TEAM_CONTACT = "the WSO2 Legal team"
 
@@ -44,8 +45,8 @@ def get_legal_bucket() -> BucketKit:
         "answer from the excerpts (Rules 2–4 apply).\n"
         "2. ALWAYS call 'query_legal_policy' before answering, and answer ONLY from the excerpts "
         "it returns. Do not use outside knowledge of law.\n"
-        "3. ALWAYS cite the official document name in your answer: \"Per the {document_name}, ...\".\n"
-        "4. If no relevant excerpts are returned, or they do not answer the user's specific case, "
+        + CITE_SOURCE_RULE
+        + "4. If no relevant excerpts are returned, or they do not answer the user's specific case, "
         f"say so clearly and advise contacting {LEGAL_TEAM_CONTACT}. Never guess.\n"
         "5. You give information, not legal advice. For non-standard terms, redlines, disputes or "
         f"anything needing a judgement, tell the user to contact {LEGAL_TEAM_CONTACT}.\n"
@@ -58,7 +59,7 @@ def get_legal_bucket() -> BucketKit:
         "answer with the steps as a numbered list, in the order the excerpt gives them. When the "
         "excerpt names a One WSO2 page (a path starting with \"/\", such as /legal/nda), include "
         "it as a Markdown link, e.g. [Open the NDA Generator](/legal/nda). Only link paths that "
-        "appear in the excerpts; never invent one."
+        "appear in the excerpts, and the document urls from rule 3; never invent one."
     )
 
     return BucketKit(
@@ -73,7 +74,7 @@ def get_legal_bucket() -> BucketKit:
             "(GDPR, DPA), DORA, anti-corruption, export control and sanctions, whistleblowing, "
             "partner resale and referral."
         ),
-        version="2026-12-08.2",
+        version="2026-12-09.1",
         # Routing reads only these phrases and the description, never the documents. When Legal
         # adds a document on a new topic, add the topic to the description and, if questions
         # about it use words not listed here, a trigger phrase, or they may not reach Legal.
