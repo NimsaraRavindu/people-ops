@@ -17,6 +17,7 @@
 """LEGAL_POLICIES capability bucket: WSO2 Legal documents and policies."""
 
 from .models import BucketKit, InputSchema, Tool, ToolProperty
+from .rules import CITE_SOURCE_RULE
 
 LEGAL_TEAM_CONTACT = "the WSO2 Legal team"
 
@@ -44,11 +45,8 @@ def get_legal_bucket() -> BucketKit:
         "answer from the excerpts (Rules 2–4 apply).\n"
         "2. ALWAYS call 'query_legal_policy' before answering, and answer ONLY from the excerpts "
         "it returns. Do not use outside knowledge of law.\n"
-        "3. ALWAYS cite the official document name in your answer, as a Markdown link to the "
-        "document's 'url' from the search result: \"Per the [{document_name}]({url}), ...\". Copy "
-        "the url exactly as returned; never build, shorten or change one. A result without a url "
-        "is cited by name only.\n"
-        "4. If no relevant excerpts are returned, or they do not answer the user's specific case, "
+        + CITE_SOURCE_RULE
+        + "4. If no relevant excerpts are returned, or they do not answer the user's specific case, "
         f"say so clearly and advise contacting {LEGAL_TEAM_CONTACT}. Never guess.\n"
         "5. You give information, not legal advice. For non-standard terms, redlines, disputes or "
         f"anything needing a judgement, tell the user to contact {LEGAL_TEAM_CONTACT}.\n"

@@ -30,6 +30,7 @@ import pytest
 
 from src.mcp.buckets import get_policy_bucket
 from src.mcp.legal import get_legal_bucket
+from src.mcp.rules import CITE_SOURCE_RULE
 
 
 def _clean(text: str) -> str:
@@ -142,3 +143,5 @@ def test_citations_link_to_the_document_url_from_the_search(kit):
     assert "Per the [{document_name}]({url})" in prompt
     assert "Copy the url exactly as returned; never build, shorten or change one" in prompt
     assert kit.version == "2026-12-09.1"
+    # One shared rule (src/mcp/rules.py), so the two buckets can't drift apart.
+    assert CITE_SOURCE_RULE in prompt
